@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -174,14 +175,17 @@ func (s *Service) UpdateCategories(ctx context.Context, transactionIDs []uint64,
 	return append([]uint64(nil), transactionIDs...), nil
 }
 
-// UpdateCategory applies category to the seed transaction and every embedded
-// transaction whose cosine similarity to it meets the supplied threshold. The
-// affected embeddings are refreshed in the same database transaction so a
-// subsequent search immediately uses the new category signal.
+// UpdateCategory is the one-seed form of UpdateSimilarCategories.
 func (s *Service) UpdateCategory(ctx context.Context, transactionID uint64, category string, threshold float64) ([]uint64, error) {
+	return s.UpdateSimilarCategories(ctx, []uint64{transactionID}, category, threshold)
+}
+
+// UpdateSimilarCategories applies category to every seed transaction and the
+// union of their embedded cosine-similarity matches.
+func (s *Service) UpdateSimilarCategories(ctx context.Context, transactionIDs []uint64, category string, threshold float64) ([]uint64, error) {
 	category = strings.TrimSpace(category)
-	if transactionID == 0 {
-		return nil, errors.New("transaction_id must be greater than zero")
+	if len(transactionIDs) == 0 {
+		return nil, errors.New("no transaction IDs supplied")
 	}
 	if category == "" {
 		return nil, errors.New("category cannot be empty")
@@ -190,29 +194,29 @@ func (s *Service) UpdateCategory(ctx context.Context, transactionID uint64, cate
 		return nil, errors.New("similarity_threshold must be between -1 and 1")
 	}
 
-	seed, err := s.loadTransaction(ctx, transactionID)
-	if err != nil {
-		return nil, err
-	}
-
-	var stored model.TransactionEmbedding
-	err = s.db.WithContext(ctx).Table(s.embeddingsTable).
-		Where("transaction_id = ? AND model = ?", transactionID, s.modelName).
-		Take(&stored).Error
-	var seedVector pgvector.Vector
-	if err == nil && stored.DescriptionEmbeddingSnapshot == seed.Description {
-		seedVector = stored.DescriptionEmbedding
-	} else if err == nil || errors.Is(err, gorm.ErrRecordNotFound) {
-		vectors, embedErr := s.embedder.Embed(ctx, []string{seed.Description})
-		if embedErr != nil {
-			return nil, embedErr
+	seen := make(map[uint64]struct{}, len(transactionIDs))
+	for _, transactionID := range transactionIDs {
+		if transactionID == 0 {
+			return nil, errors.New("transaction_id must be greater than zero")
 		}
-		seedVector = pgvector.NewVector(vectors[0])
-	} else {
-		return nil, fmt.Errorf("load category seed embedding: %w", err)
+		if _, duplicate := seen[transactionID]; duplicate {
+			return nil, fmt.Errorf("transaction_id %d appears more than once", transactionID)
+		}
+		seen[transactionID] = struct{}{}
+	}
+	var seeds []model.Transaction
+	if err := s.db.WithContext(ctx).Table(s.transactionsTable).Where("id IN ?", transactionIDs).Find(&seeds).Error; err != nil {
+		return nil, fmt.Errorf("load category seed transactions: %w", err)
+	}
+	if len(seeds) != len(transactionIDs) {
+		return nil, fmt.Errorf("%w: found %d of %d category seeds", ErrTransactionNotFound, len(seeds), len(transactionIDs))
+	}
+	seedByID := make(map[uint64]model.Transaction, len(seeds))
+	for _, seed := range seeds {
+		seedByID[seed.ID] = seed
 	}
 
-	var affected []model.PendingEmbedding
+	affectedByID := make(map[uint64]model.PendingEmbedding)
 	statement := fmt.Sprintf(`
 		SELECT t.id, t.description, t.category
 		FROM %s AS e
@@ -221,20 +225,40 @@ func (s *Service) UpdateCategory(ctx context.Context, transactionID uint64, cate
 		  AND e.description_embedding_snapshot = t.description
 		  AND 1 - (e.description_embedding <=> ?) >= ?
 		ORDER BY t.id`, quotedTable(s.embeddingsTable), quotedTable(s.transactionsTable))
-	if err := s.db.WithContext(ctx).Raw(statement, s.modelName, seedVector, threshold).Scan(&affected).Error; err != nil {
-		return nil, fmt.Errorf("find similar transactions for category: %w", err)
+	for _, transactionID := range transactionIDs {
+		seed := seedByID[transactionID]
+		var stored model.TransactionEmbedding
+		err := s.db.WithContext(ctx).Table(s.embeddingsTable).
+			Where("transaction_id = ? AND model = ?", transactionID, s.modelName).
+			Take(&stored).Error
+		var seedVector pgvector.Vector
+		if err == nil && stored.DescriptionEmbeddingSnapshot == seed.Description {
+			seedVector = stored.DescriptionEmbedding
+		} else if err == nil || errors.Is(err, gorm.ErrRecordNotFound) {
+			vectors, embedErr := s.embedder.Embed(ctx, []string{seed.Description})
+			if embedErr != nil {
+				return nil, embedErr
+			}
+			seedVector = pgvector.NewVector(vectors[0])
+		} else {
+			return nil, fmt.Errorf("load category seed embedding: %w", err)
+		}
+
+		var matches []model.PendingEmbedding
+		if err := s.db.WithContext(ctx).Raw(statement, s.modelName, seedVector, threshold).Scan(&matches).Error; err != nil {
+			return nil, fmt.Errorf("find similar transactions for category: %w", err)
+		}
+		for _, match := range matches {
+			affectedByID[match.ID] = match
+		}
+		affectedByID[seed.ID] = model.PendingEmbedding{ID: seed.ID, Description: seed.Description, Category: seed.Category}
 	}
 
-	foundSeed := false
-	for index := range affected {
-		if affected[index].ID == transactionID {
-			foundSeed = true
-			break
-		}
+	affected := make([]model.PendingEmbedding, 0, len(affectedByID))
+	for _, match := range affectedByID {
+		affected = append(affected, match)
 	}
-	if !foundSeed {
-		affected = append(affected, model.PendingEmbedding{ID: seed.ID, Description: seed.Description, Category: seed.Category})
-	}
+	sort.Slice(affected, func(left, right int) bool { return affected[left].ID < affected[right].ID })
 
 	now := time.Now().UTC()
 	embeddings := make([]model.TransactionEmbedding, 0, len(affected))
@@ -268,7 +292,7 @@ func (s *Service) UpdateCategory(ctx context.Context, transactionID uint64, cate
 	for index := range affected {
 		ids[index] = affected[index].ID
 	}
-	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		result := tx.Table(s.transactionsTable).Where("id IN ?", ids).
 			Updates(map[string]any{"category": category, "updated_at": now})
 		if result.Error != nil {
@@ -283,7 +307,7 @@ func (s *Service) UpdateCategory(ctx context.Context, transactionID uint64, cate
 				"embedding", "description_embedding", "model", "description_snapshot",
 				"description_embedding_snapshot", "category_snapshot", "embedded_at",
 			}),
-		}).Create(&embeddings).Error
+		}).CreateInBatches(&embeddings, s.batchSize).Error
 	})
 	if err != nil {
 		return nil, fmt.Errorf("update similar transaction categories: %w", err)
@@ -481,17 +505,6 @@ func (s *Service) applyCategoryAssignments(ctx context.Context, assignments []mo
 		return nil, fmt.Errorf("apply automatic categories: %w", err)
 	}
 	return applied, nil
-}
-
-func (s *Service) loadTransaction(ctx context.Context, transactionID uint64) (model.Transaction, error) {
-	var transaction model.Transaction
-	if err := s.db.WithContext(ctx).Table(s.transactionsTable).First(&transaction, transactionID).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return model.Transaction{}, ErrTransactionNotFound
-		}
-		return model.Transaction{}, fmt.Errorf("load category seed transaction: %w", err)
-	}
-	return transaction, nil
 }
 
 func (s *Service) Backfill(ctx context.Context) (int, error) {

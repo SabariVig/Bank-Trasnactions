@@ -119,7 +119,7 @@ Each result includes a cosine `similarity`; larger values are more similar. Sear
 
 ### Categorize transactions
 
-In search results, select one or more transactions and enter a category. Choose **Only selected transactions** for one-off purchases; exactly those transactions are updated and re-embedded, so every non-selected stored vector and score remains unchanged. Choose **Categorize similar** with exactly one selected seed to apply the category to it and every currently embedded transaction with cosine similarity of at least 85%. Enable **Show only uncategorized** to hide categorized rows in the currently loaded results.
+In search results, select one or more transactions and enter a category. Choose **Only selected transactions** for one-off purchases; exactly those transactions are updated and re-embedded, so every non-selected stored vector and score remains unchanged. Choose **Categorize similar** to apply the category to every selected seed and the union of their currently embedded matches with cosine similarity of at least 85%. Enable **Show only uncategorized** to hide categorized rows in the currently loaded results.
 
 The same operations are available through the API. To categorize multiple selected transactions without propagation:
 
@@ -129,11 +129,13 @@ curl -sS -X PATCH http://127.0.0.1:8081/transactions/categories \
   -d '{"transaction_ids":[123,456],"category":"Special purchase"}'
 ```
 
-The single-ID endpoint still accepts `scope: "single"`. Use `scope: "similar"` to propagate. The threshold is optional and defaults to `0.85`. Omitting `scope` also defaults to `similar` for backward compatibility:
+The bulk endpoint also accepts `scope: "similar"` to propagate from multiple seeds. The threshold is optional and defaults to `0.85`:
 
 ```json
-{"category":"Groceries","scope":"similar","similarity_threshold":0.85}
+{"transaction_ids":[123,456],"category":"Groceries","scope":"similar","similarity_threshold":0.85}
 ```
+
+The single-ID endpoint remains available; omitting its `scope` defaults to `similar` for backward compatibility.
 
 Run the embedding backfill before propagation so all transactions are eligible for similarity matching. The response includes `transaction_ids`, which makes every propagated change explicit.
 
@@ -158,7 +160,7 @@ Optional settings are `limit` (default 100, maximum 1000), `neighbors` (default 
 | `GET` | `/transactions` | List transactions |
 | `GET` | `/transactions/date-range` | List all transactions in an inclusive date range |
 | `GET` | `/search/fuzzy` | Trigram fuzzy search over descriptions |
-| `PATCH` | `/transactions/categories` | Categorize only the selected transaction IDs |
+| `PATCH` | `/transactions/categories` | Categorize selected IDs only or propagate from multiple seeds |
 | `PATCH` | `/transactions/{id}/category` | Categorize one transaction and its semantic matches |
 | `POST` | `/transactions/auto-categorize` | Categorize high-confidence blank transactions |
 | `POST` | `/transactions/import` | Import a CSV file |

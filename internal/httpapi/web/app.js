@@ -291,7 +291,7 @@ function refreshCategoryState() {
   const selected = elements.searchResults.querySelectorAll(".result-check:checked");
   const missingCategory = !elements.bulkCategory.value.trim();
   elements.saveSingleCategory.disabled = selected.length === 0 || missingCategory;
-  elements.saveSimilarCategory.disabled = selected.length !== 1 || missingCategory;
+  elements.saveSimilarCategory.disabled = selected.length === 0 || missingCategory;
 }
 
 function applyCategoryFilter() {
@@ -320,7 +320,7 @@ elements.showUncategorized.addEventListener("change", applyCategoryFilter);
 async function saveCategory(scope) {
   const selected = elements.searchResults.querySelectorAll(".result-check:checked");
   const category = elements.bulkCategory.value.trim();
-  if (!category || selected.length === 0 || (scope === "similar" && selected.length !== 1)) return;
+  if (!category || selected.length === 0) return;
 
   const button = scope === "single" ? elements.saveSingleCategory : elements.saveSimilarCategory;
   elements.saveSingleCategory.disabled = true;
@@ -329,16 +329,10 @@ async function saveCategory(scope) {
   button.textContent = "Categorizing…";
   try {
     const selectedIDs = [...selected].map((checkbox) => Number(checkbox.closest("tr").dataset.transactionId));
-    const url = scope === "single"
-      ? "/transactions/categories"
-      : `/transactions/${selectedIDs[0]}/category`;
-    const body = scope === "single"
-      ? { transaction_ids: selectedIDs, category }
-      : { category, scope };
-    const result = await request(url, {
+    const result = await request("/transactions/categories", {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
+      body: JSON.stringify({ transaction_ids: selectedIDs, category, scope }),
     });
     const affected = new Set(result.transaction_ids.map(String));
     elements.searchResults.querySelectorAll("tbody tr").forEach((row) => {

@@ -123,25 +123,25 @@ func TestSemanticAndFuzzySearchRespectDateRange(t *testing.T) {
 		t.Fatalf("fuzzy search did not rank the typo match first: %#v", fuzzy)
 	}
 
-	updatedIDs, err := service.UpdateCategory(context.Background(), 1, "Groceries", 0.99)
+	updatedIDs, err := service.UpdateSimilarCategories(context.Background(), []uint64{1, 3}, "Groceries", 0.99)
 	if err != nil {
 		t.Fatalf("propagate category: %v", err)
 	}
-	if len(updatedIDs) != 2 || updatedIDs[0] != 1 || updatedIDs[1] != 2 {
-		t.Fatalf("categorized IDs = %v, want [1 2]", updatedIDs)
+	if len(updatedIDs) != 3 || updatedIDs[0] != 1 || updatedIDs[1] != 2 || updatedIDs[2] != 3 {
+		t.Fatalf("categorized IDs = %v, want [1 2 3]", updatedIDs)
 	}
 	var categorized []searchTestTransaction
 	if err := db.Order("id").Find(&categorized).Error; err != nil {
 		t.Fatalf("read propagated categories through GORM: %v", err)
 	}
-	if categorized[0].Category != "Groceries" || categorized[1].Category != "Groceries" || categorized[2].Category != "" {
+	if categorized[0].Category != "Groceries" || categorized[1].Category != "Groceries" || categorized[2].Category != "Groceries" {
 		t.Fatalf("category was not limited to similar transactions: %#v", categorized)
 	}
 	var refreshed []searchTestEmbedding
 	if err := db.Order("transaction_id").Find(&refreshed).Error; err != nil {
 		t.Fatalf("read refreshed embeddings through GORM: %v", err)
 	}
-	if refreshed[0].CategorySnapshot != "Groceries" || refreshed[1].CategorySnapshot != "Groceries" || refreshed[2].CategorySnapshot != "" {
+	if refreshed[0].CategorySnapshot != "Groceries" || refreshed[1].CategorySnapshot != "Groceries" || refreshed[2].CategorySnapshot != "Groceries" {
 		t.Fatalf("category embedding snapshots were not refreshed: %#v", refreshed)
 	}
 

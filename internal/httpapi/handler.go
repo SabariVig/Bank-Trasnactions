@@ -100,8 +100,10 @@ type updateCategoryRequest struct {
 }
 
 type updateSelectedCategoriesRequest struct {
-	TransactionIDs []uint64 `json:"transaction_ids"`
-	Category       string   `json:"category"`
+	TransactionIDs      []uint64 `json:"transaction_ids"`
+	Category            string   `json:"category"`
+	Scope               string   `json:"scope,omitempty"`
+	SimilarityThreshold *float64 `json:"similarity_threshold,omitempty"`
 }
 
 type autoCategorizeRequest struct {
@@ -277,8 +279,34 @@ func (h *Handler) updateSelectedCategories(w http.ResponseWriter, r *http.Reques
 		}
 		seen[transactionID] = struct{}{}
 	}
+	if strings.TrimSpace(input.Scope) == "" {
+		input.Scope = "single"
+	}
+	var err error
+	input.Scope, err = normalizeCategoryScope(input.Scope)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if input.Scope == "single" && input.SimilarityThreshold != nil {
+		writeError(w, http.StatusBadRequest, "similarity_threshold is only valid for similar scope")
+		return
+	}
+	threshold := 0.85
+	if input.SimilarityThreshold != nil {
+		threshold = *input.SimilarityThreshold
+	}
+	if threshold < -1 || threshold > 1 {
+		writeError(w, http.StatusBadRequest, "similarity_threshold must be between -1 and 1")
+		return
+	}
 
-	ids, err := h.service.UpdateCategories(r.Context(), input.TransactionIDs, input.Category)
+	var ids []uint64
+	if input.Scope == "similar" {
+		ids, err = h.service.UpdateSimilarCategories(r.Context(), input.TransactionIDs, input.Category, threshold)
+	} else {
+		ids, err = h.service.UpdateCategories(r.Context(), input.TransactionIDs, input.Category)
+	}
 	if errors.Is(err, service.ErrTransactionNotFound) {
 		writeError(w, http.StatusNotFound, err.Error())
 		return
@@ -288,7 +316,7 @@ func (h *Handler) updateSelectedCategories(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"category": input.Category, "scope": "single",
+		"category": input.Category, "scope": input.Scope,
 		"updated_transactions": len(ids), "transaction_ids": ids,
 	})
 }

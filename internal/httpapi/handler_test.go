@@ -165,6 +165,8 @@ func TestSelectedCategoryUpdateRejectsInvalidIDs(t *testing.T) {
 		{body: `{"transaction_ids":[],"category":"Special"}`, want: "between 1 and"},
 		{body: `{"transaction_ids":[1,1],"category":"Special"}`, want: "appears more than once"},
 		{body: `{"transaction_ids":[0],"category":"Special"}`, want: "greater than zero"},
+		{body: `{"transaction_ids":[1,2],"category":"Special","scope":"all"}`, want: "scope must be single or similar"},
+		{body: `{"transaction_ids":[1,2],"category":"Special","scope":"similar","similarity_threshold":1.1}`, want: "between -1 and 1"},
 	} {
 		recorder := httptest.NewRecorder()
 		request := httptest.NewRequest(http.MethodPatch, "/transactions/categories", strings.NewReader(test.body))
