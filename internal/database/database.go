@@ -28,21 +28,49 @@ func Migrate(db *gorm.DB, dimensions int) error {
 			description TEXT NOT NULL,
 			amount NUMERIC(18,2) NOT NULL,
 			transaction_type TEXT NOT NULL,
-			comments TEXT NOT NULL DEFAULT '',
+			category TEXT NOT NULL DEFAULT '',
 			created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
 			updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 		)`,
+		`ALTER TABLE bank_transactions ADD COLUMN IF NOT EXISTS category TEXT NOT NULL DEFAULT ''`,
+		`DO $$
+		BEGIN
+			IF EXISTS (
+				SELECT 1
+				FROM information_schema.columns
+				WHERE table_schema = current_schema()
+				  AND table_name = 'bank_transactions'
+				  AND column_name = 'comments'
+			) THEN
+				EXECUTE $migration$UPDATE bank_transactions SET category = comments WHERE btrim(comments) <> ''$migration$;
+				EXECUTE 'ALTER TABLE bank_transactions DROP COLUMN comments';
+			END IF;
+		END $$`,
 		`CREATE INDEX IF NOT EXISTS bank_transactions_date_idx ON bank_transactions (date)`,
 		`CREATE INDEX IF NOT EXISTS bank_transactions_type_idx ON bank_transactions (transaction_type)`,
+		`CREATE INDEX IF NOT EXISTS bank_transactions_category_idx ON bank_transactions (category)`,
 		`CREATE INDEX IF NOT EXISTS bank_transactions_description_trgm_idx
 		 ON bank_transactions USING gist (description gist_trgm_ops(siglen=32))`,
 		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS transaction_description_embeddings (
 			transaction_id BIGINT PRIMARY KEY REFERENCES bank_transactions(id) ON DELETE CASCADE,
 			embedding VECTOR(%d) NOT NULL,
+			description_embedding VECTOR(%d) NOT NULL,
 			model TEXT NOT NULL,
 			description_snapshot TEXT NOT NULL,
+			description_embedding_snapshot TEXT NOT NULL,
+			category_snapshot TEXT NOT NULL DEFAULT '',
 			embedded_at TIMESTAMPTZ NOT NULL DEFAULT now()
-		)`, dimensions),
+		)`, dimensions, dimensions),
+		`ALTER TABLE transaction_description_embeddings ADD COLUMN IF NOT EXISTS category_snapshot TEXT NOT NULL DEFAULT ''`,
+		fmt.Sprintf(`ALTER TABLE transaction_description_embeddings
+			ADD COLUMN IF NOT EXISTS description_embedding VECTOR(%d)`, dimensions),
+		`UPDATE transaction_description_embeddings
+		 SET description_embedding = embedding
+		 WHERE description_embedding IS NULL`,
+		`ALTER TABLE transaction_description_embeddings
+			ALTER COLUMN description_embedding SET NOT NULL`,
+		`ALTER TABLE transaction_description_embeddings
+			ADD COLUMN IF NOT EXISTS description_embedding_snapshot TEXT NOT NULL DEFAULT ''`,
 	}
 
 	return db.Transaction(func(tx *gorm.DB) error {
@@ -73,6 +101,10 @@ func Migrate(db *gorm.DB, dimensions int) error {
 			if err := tx.Exec(`CREATE INDEX IF NOT EXISTS transaction_embeddings_hnsw_idx
 				ON transaction_description_embeddings USING hnsw (embedding vector_cosine_ops)`).Error; err != nil {
 				return fmt.Errorf("create embedding search index: %w", err)
+			}
+			if err := tx.Exec(`CREATE INDEX IF NOT EXISTS transaction_description_embeddings_hnsw_idx
+				ON transaction_description_embeddings USING hnsw (description_embedding vector_cosine_ops)`).Error; err != nil {
+				return fmt.Errorf("create description embedding search index: %w", err)
 			}
 		}
 		return nil

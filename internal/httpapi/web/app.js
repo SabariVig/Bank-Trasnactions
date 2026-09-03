@@ -10,6 +10,7 @@ const elements = {
   importButton: $("#import-button"),
   csvFile: $("#csv-file"),
   embedButton: $("#embed-button"),
+  autoCategorizeButton: $("#auto-categorize-button"),
   searchForm: $("#search-form"),
   searchMode: $("#search-mode"),
   dateFilterForm: $("#date-filter-form"),
@@ -18,9 +19,10 @@ const elements = {
   resultsKicker: $("#results-kicker"),
   resultsTitle: $("#results-title"),
   searchResults: $("#search-results"),
-  bulkComment: $("#bulk-comment"),
-  hideCommented: $("#hide-commented"),
-  saveComments: $("#save-comments"),
+  bulkCategory: $("#bulk-category"),
+  showUncategorized: $("#show-uncategorized"),
+  saveSingleCategory: $("#save-single-category"),
+  saveSimilarCategory: $("#save-similar-category"),
   closeSearch: $("#close-search"),
   toast: $("#toast"),
 };
@@ -83,7 +85,7 @@ function renderTransactions(transactions) {
       <span class="type-icon ${escapeHTML(transaction.transaction_type)}" aria-hidden="true">↗</span>
       <div class="transaction-main">
         <strong title="${escapeHTML(transaction.description)}">${escapeHTML(transaction.description)}</strong>
-        <div class="transaction-meta">${escapeHTML(transaction.date)} · ${escapeHTML(transaction.transaction_type)}${transaction.comments ? ` · ${escapeHTML(transaction.comments)}` : ""}</div>
+        <div class="transaction-meta">${escapeHTML(transaction.date)} · ${escapeHTML(transaction.transaction_type)}${transaction.category ? ` · ${escapeHTML(transaction.category)}` : ""}</div>
       </div>
       <div class="transaction-amount ${escapeHTML(transaction.transaction_type)}">${amountText(transaction)}</div>
     </article>
@@ -112,7 +114,7 @@ elements.transactionForm.addEventListener("submit", async (event) => {
         description: form.get("description"),
         amount: form.get("amount"),
         transaction_type: form.get("transaction_type"),
-        comments: form.get("comments"),
+        category: form.get("category"),
       }),
     });
     event.currentTarget.reset();
@@ -139,6 +141,35 @@ elements.embedButton.addEventListener("click", async () => {
   } finally {
     elements.embedButton.disabled = false;
     elements.embedButton.innerHTML = original;
+  }
+});
+
+elements.autoCategorizeButton.addEventListener("click", async () => {
+  elements.autoCategorizeButton.disabled = true;
+  const original = elements.autoCategorizeButton.textContent;
+  elements.autoCategorizeButton.textContent = "Categorizing…";
+  try {
+    const result = await request("/transactions/auto-categorize", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    });
+    const assignments = new Map(result.assignments.map((item) => [String(item.transaction_id), item.category]));
+    elements.searchResults.querySelectorAll("tbody tr").forEach((row) => {
+      const category = assignments.get(row.dataset.transactionId);
+      if (category) {
+        row.querySelector(".current-category").textContent = category;
+        row.dataset.hasCategory = "true";
+      }
+    });
+    applyCategoryFilter();
+    showToast(`${result.categorized_transactions} transaction${result.categorized_transactions === 1 ? "" : "s"} auto-categorized; ${result.skipped_transactions} skipped`);
+    await loadTransactions();
+  } catch (error) {
+    showToast(error.message, true);
+  } finally {
+    elements.autoCategorizeButton.disabled = false;
+    elements.autoCategorizeButton.textContent = original;
   }
 });
 
@@ -172,7 +203,6 @@ function renderReviewResults(results, mode) {
   elements.resultsKicker.textContent = mode === "semantic" ? "Closest meanings" : fuzzy ? "Closest text matches" : "Date range review";
   elements.resultsTitle.textContent = mode === "semantic" ? "Semantic results" : fuzzy ? "Fuzzy search results" : "Transactions by date";
   elements.searchSection.hidden = false;
-  elements.saveComments.disabled = true;
   elements.searchResults.innerHTML = results.length ? `
     <table class="result-table">
       <thead>
@@ -182,26 +212,26 @@ function renderReviewResults(results, mode) {
           <th>Description</th>
           <th>Type</th>
           <th>Amount</th>
+          <th>Category</th>
           <th>${mode === "semantic" ? "Similarity" : fuzzy ? "Text score" : "Match"}</th>
-          <th>Comments</th>
         </tr>
       </thead>
       <tbody>
         ${results.map((result) => `
-          <tr data-transaction-id="${result.id}" data-has-comment="${Boolean(result.comments)}">
+          <tr data-transaction-id="${result.id}" data-has-category="${Boolean(result.category)}">
             <td><input class="result-check" type="checkbox" aria-label="Select ${escapeHTML(result.description)}"></td>
             <td>${escapeHTML(result.date)}</td>
             <td class="description-cell">${escapeHTML(result.description)}</td>
             <td>${escapeHTML(result.transaction_type)}</td>
             <td class="amount-cell">${amountText(result)}</td>
+            <td class="current-category">${escapeHTML(result.category || "—")}</td>
             <td>${ranked ? `<span class="result-score">${(result.similarity * 100).toFixed(1)}%</span>` : "—"}</td>
-            <td><span class="current-comment" title="${escapeHTML(result.comments || "")}">${escapeHTML(result.comments || "—")}</span></td>
           </tr>
         `).join("")}
       </tbody>
     </table>
   ` : `<div class="empty-state"><h3>No transactions found</h3><p>${mode === "semantic" ? "Generate embeddings or try another phrase." : fuzzy ? "Try a longer or less specific text query." : "Try a wider date range."}</p></div>`;
-  applyCommentFilter();
+  applyCategoryFilter();
   elements.searchSection.scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
@@ -257,19 +287,22 @@ elements.dateFilterForm.addEventListener("submit", async (event) => {
   }
 });
 
-function refreshSaveCommentsState() {
-  elements.saveComments.disabled = !elements.searchResults.querySelector(".result-check:checked");
+function refreshCategoryState() {
+  const selected = elements.searchResults.querySelectorAll(".result-check:checked");
+  const missingCategory = !elements.bulkCategory.value.trim();
+  elements.saveSingleCategory.disabled = selected.length === 0 || missingCategory;
+  elements.saveSimilarCategory.disabled = selected.length !== 1 || missingCategory;
 }
 
-function applyCommentFilter() {
-  const hideCommented = elements.hideCommented.checked;
+function applyCategoryFilter() {
+  const uncategorizedOnly = elements.showUncategorized.checked;
   elements.searchResults.querySelectorAll("tbody tr").forEach((row) => {
-    row.hidden = hideCommented && row.dataset.hasComment === "true";
+    row.hidden = uncategorizedOnly && row.dataset.hasCategory === "true";
     if (row.hidden) row.querySelector(".result-check").checked = false;
   });
   const selectAll = elements.searchResults.querySelector(".select-all");
   if (selectAll) selectAll.checked = false;
-  refreshSaveCommentsState();
+  refreshCategoryState();
 }
 
 elements.searchResults.addEventListener("change", (event) => {
@@ -278,53 +311,68 @@ elements.searchResults.addEventListener("change", (event) => {
       checkbox.checked = event.target.checked;
     });
   }
-  if (event.target.matches(".result-check, .select-all")) refreshSaveCommentsState();
+  if (event.target.matches(".result-check, .select-all")) refreshCategoryState();
 });
 
-elements.hideCommented.addEventListener("change", applyCommentFilter);
+elements.bulkCategory.addEventListener("input", refreshCategoryState);
+elements.showUncategorized.addEventListener("change", applyCategoryFilter);
 
-elements.saveComments.addEventListener("click", async () => {
-  const rows = [...elements.searchResults.querySelectorAll("tbody tr")]
-    .filter((row) => row.querySelector(".result-check").checked);
-  if (!rows.length) return;
+async function saveCategory(scope) {
+  const selected = elements.searchResults.querySelectorAll(".result-check:checked");
+  const category = elements.bulkCategory.value.trim();
+  if (!category || selected.length === 0 || (scope === "similar" && selected.length !== 1)) return;
 
-  elements.saveComments.disabled = true;
-  elements.saveComments.textContent = "Saving…";
-  const sharedComment = elements.bulkComment.value.trim();
+  const button = scope === "single" ? elements.saveSingleCategory : elements.saveSimilarCategory;
+  elements.saveSingleCategory.disabled = true;
+  elements.saveSimilarCategory.disabled = true;
+  const originalText = button.textContent;
+  button.textContent = "Categorizing…";
   try {
-    const result = await request("/transactions/comments", {
+    const selectedIDs = [...selected].map((checkbox) => Number(checkbox.closest("tr").dataset.transactionId));
+    const url = scope === "single"
+      ? "/transactions/categories"
+      : `/transactions/${selectedIDs[0]}/category`;
+    const body = scope === "single"
+      ? { transaction_ids: selectedIDs, category }
+      : { category, scope };
+    const result = await request(url, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        transaction_ids: rows.map((row) => Number(row.dataset.transactionId)),
-        comments: sharedComment,
-      }),
+      body: JSON.stringify(body),
     });
-    rows.forEach((row) => {
-      row.querySelector(".result-check").checked = false;
-      const comment = row.querySelector(".current-comment");
-      comment.textContent = sharedComment || "—";
-      comment.title = sharedComment;
-      row.dataset.hasComment = String(Boolean(sharedComment));
+    const affected = new Set(result.transaction_ids.map(String));
+    elements.searchResults.querySelectorAll("tbody tr").forEach((row) => {
+      if (affected.has(row.dataset.transactionId)) {
+        row.querySelector(".current-category").textContent = category;
+        row.dataset.hasCategory = "true";
+      }
     });
-    elements.bulkComment.value = "";
-    applyCommentFilter();
-    showToast(`${result.updated_transactions} comment${result.updated_transactions === 1 ? "" : "s"} saved`);
+    selected.forEach((checkbox) => { checkbox.checked = false; });
+    elements.bulkCategory.value = "";
+    applyCategoryFilter();
+    const target = scope === "single"
+      ? `selected transaction${result.updated_transactions === 1 ? "" : "s"}`
+      : `similar transaction${result.updated_transactions === 1 ? "" : "s"}`;
+    showToast(`${result.updated_transactions} ${target} categorized`);
     await loadTransactions();
   } catch (error) {
     showToast(error.message, true);
   } finally {
-    elements.saveComments.textContent = "Save selected comments";
-    refreshSaveCommentsState();
+    button.textContent = originalText;
+    refreshCategoryState();
   }
-});
+}
+
+elements.saveSingleCategory.addEventListener("click", () => saveCategory("single"));
+elements.saveSimilarCategory.addEventListener("click", () => saveCategory("similar"));
 
 elements.closeSearch.addEventListener("click", () => {
   elements.searchSection.hidden = true;
   elements.searchResults.replaceChildren();
-  elements.bulkComment.value = "";
-  elements.hideCommented.checked = false;
-  elements.saveComments.disabled = true;
+  elements.bulkCategory.value = "";
+  elements.showUncategorized.checked = false;
+  elements.saveSingleCategory.disabled = true;
+  elements.saveSimilarCategory.disabled = true;
   $("#search-query").value = "";
 });
 

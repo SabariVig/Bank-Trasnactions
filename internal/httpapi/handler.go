@@ -38,21 +38,24 @@ func New(service *service.Service, logger *slog.Logger) http.Handler {
 	mux.HandleFunc("POST /transactions", h.createTransaction)
 	mux.HandleFunc("GET /transactions", h.listTransactions)
 	mux.HandleFunc("GET /transactions/date-range", h.listTransactionsByDate)
-	mux.HandleFunc("PATCH /transactions/comments", h.updateComments)
+	mux.HandleFunc("PATCH /transactions/categories", h.updateSelectedCategories)
+	mux.HandleFunc("PATCH /transactions/{id}/category", h.updateCategory)
 	mux.HandleFunc("POST /transactions/import", h.importTransactions)
 	mux.HandleFunc("GET /transactions/import/template", h.importTemplate)
 	mux.HandleFunc("POST /embeddings/backfill", h.backfill)
+	mux.HandleFunc("POST /transactions/auto-categorize", h.autoCategorize)
 	mux.HandleFunc("GET /search", h.search)
 	mux.HandleFunc("GET /search/fuzzy", h.fuzzySearch)
 	return securityHeaders(requestLogger(logger, mux))
 }
 
 const (
-	maxCSVBytes = 10 << 20
-	maxCSVRows  = 50_000
+	maxCSVBytes        = 10 << 20
+	maxCSVRows         = 50_000
+	maxCategoryUpdates = 50_000
 )
 
-var csvHeaders = []string{"date", "description", "amount", "transaction_type", "comments"}
+var csvHeaders = []string{"date", "description", "amount", "transaction_type", "category"}
 
 func (h *Handler) index(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path != "/" {
@@ -73,7 +76,7 @@ type createTransactionRequest struct {
 	Description     string          `json:"description"`
 	Amount          decimal.Decimal `json:"amount"`
 	TransactionType string          `json:"transaction_type"`
-	Comments        string          `json:"comments"`
+	Category        string          `json:"category"`
 }
 
 type transactionResponse struct {
@@ -82,7 +85,7 @@ type transactionResponse struct {
 	Description     string          `json:"description"`
 	Amount          decimal.Decimal `json:"amount"`
 	TransactionType string          `json:"transaction_type"`
-	Comments        string          `json:"comments"`
+	Category        string          `json:"category"`
 }
 
 type searchResponse struct {
@@ -90,12 +93,23 @@ type searchResponse struct {
 	Similarity float64 `json:"similarity"`
 }
 
-type updateCommentsRequest struct {
-	TransactionIDs []uint64 `json:"transaction_ids"`
-	Comments       string   `json:"comments"`
+type updateCategoryRequest struct {
+	Category            string   `json:"category"`
+	Scope               string   `json:"scope,omitempty"`
+	SimilarityThreshold *float64 `json:"similarity_threshold,omitempty"`
 }
 
-const maxCommentUpdates = 50_000
+type updateSelectedCategoriesRequest struct {
+	TransactionIDs []uint64 `json:"transaction_ids"`
+	Category       string   `json:"category"`
+}
+
+type autoCategorizeRequest struct {
+	Limit               int      `json:"limit,omitempty"`
+	Neighbors           int      `json:"neighbors,omitempty"`
+	MinimumAgreement    int      `json:"minimum_agreement,omitempty"`
+	SimilarityThreshold *float64 `json:"similarity_threshold,omitempty"`
+}
 
 func (h *Handler) createTransaction(w http.ResponseWriter, r *http.Request) {
 	var input createTransactionRequest
@@ -121,7 +135,7 @@ func (h *Handler) createTransaction(w http.ResponseWriter, r *http.Request) {
 		Description:     input.Description,
 		Amount:          input.Amount,
 		TransactionType: input.TransactionType,
-		Comments:        input.Comments,
+		Category:        strings.TrimSpace(input.Category),
 	}
 	if err := h.service.CreateTransaction(r.Context(), &transaction); err != nil {
 		h.internalError(w, err)
@@ -174,21 +188,83 @@ func (h *Handler) listTransactionsByDate(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, result)
 }
 
-func (h *Handler) updateComments(w http.ResponseWriter, r *http.Request) {
-	var input updateCommentsRequest
+func (h *Handler) updateCategory(w http.ResponseWriter, r *http.Request) {
+	transactionID, err := strconv.ParseUint(r.PathValue("id"), 10, 64)
+	if err != nil || transactionID == 0 {
+		writeError(w, http.StatusBadRequest, "transaction id must be greater than zero")
+		return
+	}
+	var input updateCategoryRequest
 	if err := decodeJSON(r, &input); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if len(input.TransactionIDs) == 0 || len(input.TransactionIDs) > maxCommentUpdates {
-		writeError(w, http.StatusBadRequest, fmt.Sprintf("transaction_ids must contain between 1 and %d IDs", maxCommentUpdates))
+	input.Category = strings.TrimSpace(input.Category)
+	if input.Category == "" {
+		writeError(w, http.StatusBadRequest, "category cannot be empty")
 		return
 	}
-	if utf8.RuneCountInString(input.Comments) > 1000 {
-		writeError(w, http.StatusBadRequest, "comments exceed 1000 characters")
+	if utf8.RuneCountInString(input.Category) > 100 {
+		writeError(w, http.StatusBadRequest, "category exceeds 100 characters")
+		return
+	}
+	input.Scope, err = normalizeCategoryScope(input.Scope)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if input.Scope == "single" && input.SimilarityThreshold != nil {
+		writeError(w, http.StatusBadRequest, "similarity_threshold is only valid for similar scope")
+		return
+	}
+	threshold := 0.85
+	if input.SimilarityThreshold != nil {
+		threshold = *input.SimilarityThreshold
+	}
+	if threshold < -1 || threshold > 1 {
+		writeError(w, http.StatusBadRequest, "similarity_threshold must be between -1 and 1")
 		return
 	}
 
+	var ids []uint64
+	if input.Scope == "single" {
+		ids, err = h.service.UpdateSingleCategory(r.Context(), transactionID, input.Category)
+	} else {
+		ids, err = h.service.UpdateCategory(r.Context(), transactionID, input.Category, threshold)
+	}
+	if errors.Is(err, service.ErrTransactionNotFound) {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"category": input.Category, "scope": input.Scope,
+		"updated_transactions": len(ids), "transaction_ids": ids,
+	})
+}
+
+func (h *Handler) updateSelectedCategories(w http.ResponseWriter, r *http.Request) {
+	var input updateSelectedCategoriesRequest
+	if err := decodeJSON(r, &input); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if len(input.TransactionIDs) == 0 || len(input.TransactionIDs) > maxCategoryUpdates {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("transaction_ids must contain between 1 and %d IDs", maxCategoryUpdates))
+		return
+	}
+	input.Category = strings.TrimSpace(input.Category)
+	if input.Category == "" {
+		writeError(w, http.StatusBadRequest, "category cannot be empty")
+		return
+	}
+	if utf8.RuneCountInString(input.Category) > 100 {
+		writeError(w, http.StatusBadRequest, "category exceeds 100 characters")
+		return
+	}
 	seen := make(map[uint64]struct{}, len(input.TransactionIDs))
 	for _, transactionID := range input.TransactionIDs {
 		if transactionID == 0 {
@@ -202,11 +278,30 @@ func (h *Handler) updateComments(w http.ResponseWriter, r *http.Request) {
 		seen[transactionID] = struct{}{}
 	}
 
-	if err := h.service.UpdateComments(r.Context(), input.TransactionIDs, strings.TrimSpace(input.Comments)); err != nil {
+	ids, err := h.service.UpdateCategories(r.Context(), input.TransactionIDs, input.Category)
+	if errors.Is(err, service.ErrTransactionNotFound) {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	if err != nil {
 		h.internalError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]int{"updated_transactions": len(input.TransactionIDs)})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"category": input.Category, "scope": "single",
+		"updated_transactions": len(ids), "transaction_ids": ids,
+	})
+}
+
+func normalizeCategoryScope(value string) (string, error) {
+	value = strings.ToLower(strings.TrimSpace(value))
+	if value == "" {
+		return "similar", nil
+	}
+	if value != "single" && value != "similar" {
+		return "", errors.New("scope must be single or similar")
+	}
+	return value, nil
 }
 
 func (h *Handler) importTransactions(w http.ResponseWriter, r *http.Request) {
@@ -237,7 +332,7 @@ func (h *Handler) importTransactions(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) importTemplate(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="bank-transactions-template.csv"`)
-	_, _ = io.WriteString(w, "date,description,amount,transaction_type,comments\n01-09-2026,UPI payment to supermarket,42.75,debit,Weekly shopping\n")
+	_, _ = io.WriteString(w, "date,description,amount,transaction_type,category\n01-09-2026,UPI payment to supermarket,42.75,debit,Groceries\n")
 }
 
 func (h *Handler) backfill(w http.ResponseWriter, r *http.Request) {
@@ -247,6 +342,56 @@ func (h *Handler) backfill(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]int{"embedded_transactions": count})
+}
+
+func (h *Handler) autoCategorize(w http.ResponseWriter, r *http.Request) {
+	var input autoCategorizeRequest
+	if err := decodeJSON(r, &input); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if input.Limit == 0 {
+		input.Limit = 100
+	}
+	if input.Neighbors == 0 {
+		input.Neighbors = 5
+	}
+	if input.MinimumAgreement == 0 {
+		input.MinimumAgreement = 3
+	}
+	threshold := 0.85
+	if input.SimilarityThreshold != nil {
+		threshold = *input.SimilarityThreshold
+	}
+	if input.Limit < 1 || input.Limit > 1000 {
+		writeError(w, http.StatusBadRequest, "limit must be between 1 and 1000")
+		return
+	}
+	if input.Neighbors < 1 || input.Neighbors > 20 {
+		writeError(w, http.StatusBadRequest, "neighbors must be between 1 and 20")
+		return
+	}
+	if input.MinimumAgreement < 1 || input.MinimumAgreement > input.Neighbors {
+		writeError(w, http.StatusBadRequest, "minimum_agreement must be between 1 and neighbors")
+		return
+	}
+	if threshold < -1 || threshold > 1 {
+		writeError(w, http.StatusBadRequest, "similarity_threshold must be between -1 and 1")
+		return
+	}
+
+	assignments, skipped, err := h.service.AutoCategorize(
+		r.Context(), input.Limit, input.Neighbors, input.MinimumAgreement, threshold,
+	)
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"categorized_transactions": len(assignments),
+		"skipped_transactions":     skipped,
+		"assignments":              assignments,
+	})
 }
 
 func (h *Handler) search(w http.ResponseWriter, r *http.Request) {
@@ -317,7 +462,7 @@ func (h *Handler) internalError(w http.ResponseWriter, err error) {
 func transactionDTO(value model.Transaction) transactionResponse {
 	return transactionResponse{
 		ID: value.ID, Date: value.Date.Format(time.DateOnly), Description: value.Description,
-		Amount: value.Amount, TransactionType: value.TransactionType, Comments: value.Comments,
+		Amount: value.Amount, TransactionType: value.TransactionType, Category: value.Category,
 	}
 }
 
@@ -327,7 +472,7 @@ func searchResultDTOs(results []model.SearchResult) []searchResponse {
 		response[index] = searchResponse{
 			transactionResponse: transactionResponse{
 				ID: result.ID, Date: result.Date.Format(time.DateOnly), Description: result.Description,
-				Amount: result.Amount, TransactionType: result.TransactionType, Comments: result.Comments,
+				Amount: result.Amount, TransactionType: result.TransactionType, Category: result.Category,
 			},
 			Similarity: result.Similarity,
 		}
@@ -455,7 +600,7 @@ func parseTransactionsCSV(source io.Reader) ([]model.Transaction, error) {
 
 		transactions = append(transactions, model.Transaction{
 			Date: date, Description: description, Amount: amount,
-			TransactionType: transactionType, Comments: value("comments"),
+			TransactionType: transactionType, Category: value("category"),
 		})
 	}
 	if len(transactions) == 0 {

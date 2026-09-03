@@ -1,3 +1,3 @@
-date,description,amount,transaction_type,comments
-01-09-2026,UPI payment to grocery supermarket,42.75,debit,Weekly shopping
-02-09-2026,Monthly salary credited,100000.00,credit,September salary
+date,description,amount,transaction_type,category
+01-09-2026,UPI payment to grocery supermarket,42.75,debit,Groceries
+02-09-2026,Monthly salary credited,100000.00,credit,Income

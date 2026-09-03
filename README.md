@@ -54,9 +54,11 @@ go run ./cmd/api
 
 The service creates the `vector` extension, both tables, relational indexes, and a cosine HNSW index automatically. For vectors above pgvector's 2,000-dimension HNSW limit, it keeps exact search available and skips the HNSW index.
 
+When upgrading a database from the earlier comments-based schema, startup copies every non-empty `comments` value into `category` and then removes the obsolete `comments` column. Restarting after that migration is safe and does not repeat it.
+
 Open [http://127.0.0.1:8081](http://127.0.0.1:8081) for the built-in web interface. It can add and list transactions, generate embeddings, and run semantic searches without separate frontend tooling.
 
-The search bar supports **Semantic** mode for meaning and **Fuzzy text** mode for merchant names, partial descriptions, and misspellings. Enable **Apply to text search** beside the date controls to restrict either search mode to that inclusive date range. You can also use **Review by date** to load all transactions in the range without text search. Results use the same review table: select rows, enter one shared comment, and use **Save to selected**. One set-based GORM update can apply the comment atomically to as many as 50,000 selected rows. Enable **Hide already commented** to focus only on transactions that still need review.
+The search bar supports **Semantic** mode for meaning and **Fuzzy text** mode for merchant names, partial descriptions, and misspellings. Enable **Apply to text search** beside the date controls to restrict either search mode to that inclusive date range. You can also use **Review by date** to load all transactions in the range without text search. Results use the same review table for assigning a category to a seed transaction and its semantic matches.
 
 ### CSV import
 
@@ -70,10 +72,10 @@ curl -sS -X POST http://127.0.0.1:8081/transactions/import \
 The header is:
 
 ```csv
-date,description,amount,transaction_type,comments
+date,description,amount,transaction_type,category
 ```
 
-Dates may use `DD-MM-YYYY` or `YYYY-MM-DD`; `comments` is optional. Imports are atomic: if any row is invalid, no rows from that file are inserted. Files are limited to 10 MB or 50,000 transaction rows.
+Dates may use `DD-MM-YYYY` or `YYYY-MM-DD`; `category` is optional. Imports are atomic: if any row is invalid, no rows from that file are inserted. Files are limited to 10 MB or 50,000 transaction rows.
 
 ## 4. Add transactions
 
@@ -87,7 +89,7 @@ curl -sS -X POST http://127.0.0.1:8081/transactions \
     "description": "UPI payment to grocery supermarket",
     "amount": "42.75",
     "transaction_type": "debit",
-    "comments": "weekly shopping"
+    "category": "Groceries"
   }'
 ```
 
@@ -103,7 +105,7 @@ curl -sS 'http://127.0.0.1:8081/transactions?limit=100&offset=0'
 curl -sS -X POST http://127.0.0.1:8081/embeddings/backfill
 ```
 
-The endpoint processes all transactions in configurable batches. It embeds rows that are new, use a different model, or have a changed description. Repeating the call is safe.
+The endpoint processes all transactions in configurable batches. It maintains a stable description-only vector for similarity/classification and a description-plus-category vector for user search. It embeds rows that are new, use a different model, or have changed content. Repeating the call is safe.
 
 ## 6. Semantic search
 
@@ -115,6 +117,38 @@ curl -sS --get http://127.0.0.1:8081/search \
 
 Each result includes a cosine `similarity`; larger values are more similar. Search phrases are embedded with exactly the same configured model as stored descriptions.
 
+### Categorize transactions
+
+In search results, select one or more transactions and enter a category. Choose **Only selected transactions** for one-off purchases; exactly those transactions are updated and re-embedded, so every non-selected stored vector and score remains unchanged. Choose **Categorize similar** with exactly one selected seed to apply the category to it and every currently embedded transaction with cosine similarity of at least 85%. Enable **Show only uncategorized** to hide categorized rows in the currently loaded results.
+
+The same operations are available through the API. To categorize multiple selected transactions without propagation:
+
+```bash
+curl -sS -X PATCH http://127.0.0.1:8081/transactions/categories \
+  -H 'Content-Type: application/json' \
+  -d '{"transaction_ids":[123,456],"category":"Special purchase"}'
+```
+
+The single-ID endpoint still accepts `scope: "single"`. Use `scope: "similar"` to propagate. The threshold is optional and defaults to `0.85`. Omitting `scope` also defaults to `similar` for backward compatibility:
+
+```json
+{"category":"Groceries","scope":"similar","similarity_threshold":0.85}
+```
+
+Run the embedding backfill before propagation so all transactions are eligible for similarity matching. The response includes `transaction_ids`, which makes every propagated change explicit.
+
+### Automatically categorize new transactions
+
+After generating embeddings, choose **Auto-categorize** or call the batch endpoint. It only considers transactions with blank categories and never overwrites a manual category. By default, a category is assigned only when at least 3 of the 5 nearest categorized description vectors have similarity of at least `0.85` and agree on the category. Low-confidence rows remain blank for review.
+
+```bash
+curl -sS -X POST http://127.0.0.1:8081/transactions/auto-categorize \
+  -H 'Content-Type: application/json' \
+  -d '{}'
+```
+
+Optional settings are `limit` (default 100, maximum 1000), `neighbors` (default 5, maximum 20), `minimum_agreement` (default 3), and `similarity_threshold` (default `0.85`). The response lists each applied category with its average confidence and neighbor agreement, plus the number of uncertain rows skipped.
+
 ## Endpoints
 
 | Method | Path | Purpose |
@@ -124,7 +158,9 @@ Each result includes a cosine `similarity`; larger values are more similar. Sear
 | `GET` | `/transactions` | List transactions |
 | `GET` | `/transactions/date-range` | List all transactions in an inclusive date range |
 | `GET` | `/search/fuzzy` | Trigram fuzzy search over descriptions |
-| `PATCH` | `/transactions/comments` | Save comments for selected transactions |
+| `PATCH` | `/transactions/categories` | Categorize only the selected transaction IDs |
+| `PATCH` | `/transactions/{id}/category` | Categorize one transaction and its semantic matches |
+| `POST` | `/transactions/auto-categorize` | Categorize high-confidence blank transactions |
 | `POST` | `/transactions/import` | Import a CSV file |
 | `GET` | `/transactions/import/template` | Download a CSV template |
 | `POST` | `/embeddings/backfill` | Generate missing or stale embeddings |

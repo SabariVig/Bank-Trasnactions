@@ -13,17 +13,20 @@ type Transaction struct {
 	Description     string          `gorm:"type:text;not null"`
 	Amount          decimal.Decimal `gorm:"type:numeric(18,2);not null"`
 	TransactionType string          `gorm:"type:text;not null;index"`
-	Comments        string          `gorm:"type:text;not null;default:''"`
+	Category        string          `gorm:"type:text;not null;default:'';index"`
 	CreatedAt       time.Time       `gorm:"not null"`
 	UpdatedAt       time.Time       `gorm:"not null"`
 }
 
 type TransactionEmbedding struct {
-	TransactionID       uint64          `gorm:"primaryKey"`
-	Embedding           pgvector.Vector `gorm:"type:vector"`
-	Model               string          `gorm:"type:text;not null"`
-	DescriptionSnapshot string          `gorm:"type:text;not null"`
-	EmbeddedAt          time.Time       `gorm:"not null"`
+	TransactionID                uint64          `gorm:"primaryKey"`
+	Embedding                    pgvector.Vector `gorm:"type:vector"`
+	DescriptionEmbedding         pgvector.Vector `gorm:"type:vector"`
+	Model                        string          `gorm:"type:text;not null"`
+	DescriptionSnapshot          string          `gorm:"type:text;not null"`
+	DescriptionEmbeddingSnapshot string          `gorm:"type:text;not null"`
+	CategorySnapshot             string          `gorm:"type:text;not null;default:''"`
+	EmbeddedAt                   time.Time       `gorm:"not null"`
 }
 
 func (Transaction) TableName() string { return "bank_transactions" }
@@ -35,6 +38,7 @@ func (TransactionEmbedding) TableName() string {
 type PendingEmbedding struct {
 	ID          uint64
 	Description string
+	Category    string
 }
 
 type SearchResult struct {
@@ -43,6 +47,20 @@ type SearchResult struct {
 	Description     string          `json:"description"`
 	Amount          decimal.Decimal `json:"amount"`
 	TransactionType string          `json:"transaction_type"`
-	Comments        string          `json:"comments"`
+	Category        string          `json:"category"`
 	Similarity      float64         `json:"similarity"`
+}
+
+type CategoryCandidate struct {
+	TransactionID uint64
+	NeighborID    uint64
+	Category      string
+	Similarity    float64
+}
+
+type CategoryAssignment struct {
+	TransactionID uint64  `json:"transaction_id"`
+	Category      string  `json:"category"`
+	Confidence    float64 `json:"confidence"`
+	Agreement     int     `json:"agreement"`
 }
