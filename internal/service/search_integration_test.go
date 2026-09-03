@@ -198,11 +198,62 @@ func TestSemanticAndFuzzySearchRespectDateRange(t *testing.T) {
 	if err := db.Create(&autoEmbeddings).Error; err != nil {
 		t.Fatalf("insert auto-categorization embeddings through GORM: %v", err)
 	}
+	unembedded := searchTestTransaction{
+		ID: 8, Date: march5, Description: "New transaction without a vector",
+		Amount: decimal.RequireFromString("25"), TransactionType: "debit",
+	}
+	if err := db.Create(&unembedded).Error; err != nil {
+		t.Fatalf("insert unembedded uncategorized transaction: %v", err)
+	}
+	manualUpdateCandidate := searchTestTransaction{
+		ID: 9, Date: march5, Description: "Another special purchase",
+		Amount: decimal.RequireFromString("35"), TransactionType: "debit",
+	}
+	if err := db.Create(&manualUpdateCandidate).Error; err != nil {
+		t.Fatalf("insert manual-update suggestion candidate: %v", err)
+	}
+	manualUpdateEmbedding := searchTestEmbedding{
+		TransactionID: 9, Embedding: pgvector.NewVector([]float32{0, 0, 1}),
+		DescriptionEmbedding: pgvector.NewVector([]float32{0, 0, 1}), Model: "mock-model",
+		DescriptionSnapshot:          manualUpdateCandidate.Description,
+		DescriptionEmbeddingSnapshot: manualUpdateCandidate.Description, EmbeddedAt: march5,
+	}
+	if err := db.Create(&manualUpdateEmbedding).Error; err != nil {
+		t.Fatalf("insert manual-update candidate embedding: %v", err)
+	}
+	_, reviewSuggestions, err := service.CategorySuggestions(context.Background(), 100, 5, 1, 0.85)
+	if err != nil {
+		t.Fatalf("suggest categories after manual update: %v", err)
+	}
+	manualCategoryFound := false
+	for _, suggestion := range reviewSuggestions {
+		if suggestion.TransactionID == 9 && suggestion.Category == "Special" && suggestion.Agreement >= 1 {
+			manualCategoryFound = true
+		}
+	}
+	if !manualCategoryFound {
+		t.Fatalf("manual category update did not inform suggestions: %#v", reviewSuggestions)
+	}
+	pending, suggestions, err := service.CategorySuggestions(context.Background(), 100, 5, 3, 0.85)
+	if err != nil {
+		t.Fatalf("preview category suggestions: %v", err)
+	}
+	if len(pending) != 3 || len(suggestions) != 1 || suggestions[0].TransactionID != 7 || suggestions[0].Category != "Travel" {
+		t.Fatalf("unexpected category preview: pending=%#v suggestions=%#v", pending, suggestions)
+	}
+	var stillUncategorized searchTestTransaction
+	if err := db.First(&stillUncategorized, 7).Error; err != nil {
+		t.Fatalf("read transaction after preview: %v", err)
+	}
+	if stillUncategorized.Category != "" {
+		t.Fatalf("category preview mutated transaction: %q", stillUncategorized.Category)
+	}
+
 	assignments, skipped, err := service.AutoCategorize(context.Background(), 100, 5, 3, 0.85)
 	if err != nil {
 		t.Fatalf("auto-categorize: %v", err)
 	}
-	if skipped != 0 || len(assignments) != 1 || assignments[0].TransactionID != 7 || assignments[0].Category != "Travel" || assignments[0].Agreement != 3 {
+	if skipped != 2 || len(assignments) != 1 || assignments[0].TransactionID != 7 || assignments[0].Category != "Travel" || assignments[0].Agreement != 3 {
 		t.Fatalf("unexpected auto-categorization result: assignments=%#v skipped=%d", assignments, skipped)
 	}
 	var automaticallyCategorized searchTestTransaction
@@ -211,6 +262,13 @@ func TestSemanticAndFuzzySearchRespectDateRange(t *testing.T) {
 	}
 	if automaticallyCategorized.Category != "Travel" {
 		t.Fatalf("automatic category = %q, want Travel", automaticallyCategorized.Category)
+	}
+	categories, err := service.ListCategories(context.Background())
+	if err != nil {
+		t.Fatalf("list categories: %v", err)
+	}
+	if !slices.Equal(categories, []string{"Groceries", "Special", "Travel"}) {
+		t.Fatalf("categories = %#v, want all distinct non-empty categories", categories)
 	}
 }
 

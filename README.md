@@ -141,7 +141,7 @@ Run the embedding backfill before propagation so all transactions are eligible f
 
 ### Automatically categorize new transactions
 
-After generating embeddings, choose **Auto-categorize** or call the batch endpoint. It only considers transactions with blank categories and never overwrites a manual category. By default, a category is assigned only when at least 3 of the 5 nearest categorized description vectors have similarity of at least `0.85` and agree on the category. Low-confidence rows remain blank for review.
+After generating embeddings, choose **Review suggestions**. A popup lists uncategorized transactions, proposes a category from the 5 nearest previously categorized description vectors, and shows the resulting confidence. Each category dropdown initially selects that proposal and also lists every category currently in use, so you can choose a different category before applying it. Confidence is recalculated from the current transaction history whenever the popup opens, so a manual category update can immediately inform similar uncategorized transactions. Review the score, check the rows you want to apply, and apply them together; unchecked rows remain uncategorized. The direct batch auto-categorization endpoint keeps the safer defaults of 85% similarity and 3 agreeing neighbors for automated clients.
 
 ```bash
 curl -sS -X POST http://127.0.0.1:8081/transactions/auto-categorize \
@@ -163,6 +163,9 @@ Optional settings are `limit` (default 100, maximum 1000), `neighbors` (default 
 | `PATCH` | `/transactions/categories` | Categorize selected IDs only or propagate from multiple seeds |
 | `PATCH` | `/transactions/{id}/category` | Categorize one transaction and its semantic matches |
 | `POST` | `/transactions/auto-categorize` | Categorize high-confidence blank transactions |
+| `GET` | `/transactions/category-suggestions` | Preview uncategorized transactions and likely categories without changing them |
+| `PATCH` | `/transactions/category-suggestions` | Apply only the reviewed category suggestions sent by the client |
+| `GET` | `/transactions/categories` | List all non-empty categories currently in use |
 | `POST` | `/transactions/import` | Import a CSV file |
 | `GET` | `/transactions/import/template` | Download a CSV template |
 | `POST` | `/embeddings/backfill` | Generate missing or stale embeddings |

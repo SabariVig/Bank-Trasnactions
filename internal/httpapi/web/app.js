@@ -11,6 +11,13 @@ const elements = {
   csvFile: $("#csv-file"),
   embedButton: $("#embed-button"),
   autoCategorizeButton: $("#auto-categorize-button"),
+  categoryReviewModal: $("#category-review-modal"),
+  categoryReviewList: $("#category-review-list"),
+  categoryReviewSummary: $("#category-review-summary"),
+  selectAllSuggestions: $("#select-all-suggestions"),
+  acceptCategorySuggestions: $("#accept-category-suggestions"),
+  closeCategoryReview: $("#close-category-review"),
+  cancelCategoryReview: $("#cancel-category-review"),
   searchForm: $("#search-form"),
   searchMode: $("#search-mode"),
   dateFilterForm: $("#date-filter-form"),
@@ -147,30 +154,108 @@ elements.embedButton.addEventListener("click", async () => {
 elements.autoCategorizeButton.addEventListener("click", async () => {
   elements.autoCategorizeButton.disabled = true;
   const original = elements.autoCategorizeButton.textContent;
-  elements.autoCategorizeButton.textContent = "Categorizing…";
+  elements.autoCategorizeButton.textContent = "Finding suggestions…";
   try {
-    const result = await request("/transactions/auto-categorize", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: "{}",
-    });
-    const assignments = new Map(result.assignments.map((item) => [String(item.transaction_id), item.category]));
-    elements.searchResults.querySelectorAll("tbody tr").forEach((row) => {
-      const category = assignments.get(row.dataset.transactionId);
-      if (category) {
-        row.querySelector(".current-category").textContent = category;
-        row.dataset.hasCategory = "true";
-      }
-    });
-    applyCategoryFilter();
-    showToast(`${result.categorized_transactions} transaction${result.categorized_transactions === 1 ? "" : "s"} auto-categorized; ${result.skipped_transactions} skipped`);
-    await loadTransactions();
+    const [suggestions, categories] = await Promise.all([
+      request("/transactions/category-suggestions?limit=100&minimum_agreement=1&similarity_threshold=-1"),
+      request("/transactions/categories"),
+    ]);
+    renderCategorySuggestions(suggestions, categories);
+    elements.categoryReviewModal.showModal();
   } catch (error) {
     showToast(error.message, true);
   } finally {
     elements.autoCategorizeButton.disabled = false;
     elements.autoCategorizeButton.textContent = original;
   }
+});
+
+function renderCategorySuggestions(transactions, categories) {
+  const suggested = transactions.filter((transaction) => transaction.suggested_category);
+  elements.categoryReviewSummary.textContent = transactions.length
+    ? `${transactions.length} uncategorized transaction${transactions.length === 1 ? "" : "s"}; ${suggested.length} historical suggestion${suggested.length === 1 ? "" : "s"}.`
+    : "No uncategorized transactions to review.";
+  elements.categoryReviewList.innerHTML = transactions.length ? `
+    <table class="review-table">
+      <thead><tr><th>Accept</th><th>Date</th><th>Description</th><th>Amount</th><th>Category</th><th>Confidence</th></tr></thead>
+      <tbody>${transactions.map((transaction) => `
+        <tr data-transaction-id="${transaction.id}">
+          <td><input class="suggestion-check" type="checkbox" ${transaction.suggested_category ? "" : "disabled"} aria-label="Apply category for ${escapeHTML(transaction.description)}"></td>
+          <td>${escapeHTML(transaction.date)}</td>
+          <td class="review-description">${escapeHTML(transaction.description)}</td>
+          <td>${amountText(transaction)}</td>
+          <td>
+            <label class="sr-only" for="suggestion-category-${transaction.id}">Category for ${escapeHTML(transaction.description)}</label>
+            <select id="suggestion-category-${transaction.id}" class="suggestion-category">
+              <option value="">Select category</option>
+              ${categories.map((category) => `<option value="${escapeHTML(category)}" ${category === transaction.suggested_category ? "selected" : ""}>${escapeHTML(category)}</option>`).join("")}
+            </select>
+          </td>
+          <td class="suggestion-confidence">${transaction.suggested_category ? `${(transaction.confidence * 100).toFixed(1)}% · ${transaction.agreement} matches` : "—"}</td>
+        </tr>`).join("")}</tbody>
+    </table>` : `<div class="empty-state"><h3>Everything is categorized</h3><p>New uncategorized transactions will appear here.</p></div>`;
+  elements.selectAllSuggestions.checked = false;
+  refreshSuggestionState();
+}
+
+function refreshSuggestionState() {
+  const available = [...elements.categoryReviewList.querySelectorAll(".suggestion-check:not(:disabled)")];
+  const selected = available.filter((checkbox) => checkbox.checked);
+  elements.acceptCategorySuggestions.disabled = selected.length === 0;
+  elements.acceptCategorySuggestions.textContent = selected.length ? `Apply selected (${selected.length})` : "Apply selected";
+  elements.selectAllSuggestions.disabled = available.length === 0;
+  elements.selectAllSuggestions.checked = available.length > 0 && selected.length === available.length;
+  elements.selectAllSuggestions.indeterminate = selected.length > 0 && selected.length < available.length;
+}
+
+elements.categoryReviewList.addEventListener("change", (event) => {
+  if (event.target.matches(".suggestion-category")) {
+    const checkbox = event.target.closest("tr").querySelector(".suggestion-check");
+    checkbox.disabled = !event.target.value;
+    if (checkbox.disabled) checkbox.checked = false;
+  }
+  if (event.target.matches(".suggestion-check, .suggestion-category")) refreshSuggestionState();
+});
+
+elements.selectAllSuggestions.addEventListener("change", () => {
+  elements.categoryReviewList.querySelectorAll(".suggestion-check:not(:disabled)").forEach((checkbox) => {
+    checkbox.checked = elements.selectAllSuggestions.checked;
+  });
+  refreshSuggestionState();
+});
+
+elements.acceptCategorySuggestions.addEventListener("click", async () => {
+  const selected = [...elements.categoryReviewList.querySelectorAll(".suggestion-check:checked")];
+  if (!selected.length) return;
+  elements.acceptCategorySuggestions.disabled = true;
+  elements.acceptCategorySuggestions.textContent = "Applying…";
+  try {
+    const assignments = selected.map((checkbox) => {
+      const row = checkbox.closest("tr");
+      return { transaction_id: Number(row.dataset.transactionId), category: row.querySelector(".suggestion-category").value };
+    });
+    const result = await request("/transactions/category-suggestions", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ assignments }),
+    });
+    elements.categoryReviewModal.close();
+    showToast(`${result.categorized_transactions} selected transaction${result.categorized_transactions === 1 ? "" : "s"} categorized`);
+    await loadTransactions();
+  } catch (error) {
+    showToast(error.message, true);
+    refreshSuggestionState();
+  }
+});
+
+function closeCategoryReview() {
+  elements.categoryReviewModal.close();
+}
+
+elements.closeCategoryReview.addEventListener("click", closeCategoryReview);
+elements.cancelCategoryReview.addEventListener("click", closeCategoryReview);
+elements.categoryReviewModal.addEventListener("click", (event) => {
+  if (event.target === elements.categoryReviewModal) closeCategoryReview();
 });
 
 elements.importButton.addEventListener("click", () => elements.csvFile.click());

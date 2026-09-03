@@ -117,8 +117,8 @@
               <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v3m0 12v3M3 12h3m12 0h3M5.64 5.64l2.12 2.12m8.48 8.48 2.12 2.12m0-12.72-2.12 2.12M7.76 16.24l-2.12 2.12"/></svg>
               Generate embeddings
             </button>
-            <button id="auto-categorize-button" class="secondary-button" type="button" title="Uses categorized neighbors to fill high-confidence blank categories">
-              Auto-categorize
+            <button id="auto-categorize-button" class="secondary-button" type="button" title="Review likely categories based on previously categorized transactions">
+              Review suggestions
             </button>
           </div>
         </div>
@@ -131,6 +131,25 @@
       </section>
     </div>
   </main>
+
+  <dialog id="category-review-modal" class="review-modal" aria-labelledby="category-review-title">
+    <div class="review-modal-heading">
+      <div>
+        <p class="kicker">Based on previous transactions</p>
+        <h2 id="category-review-title">Review category suggestions</h2>
+        <p id="category-review-summary" class="review-summary"></p>
+      </div>
+      <button id="close-category-review" class="modal-close" type="button" aria-label="Close category review">×</button>
+    </div>
+    <div id="category-review-list" class="category-review-list"></div>
+    <div class="review-modal-footer">
+      <label class="review-select-all"><input id="select-all-suggestions" type="checkbox"> Apply all available categories</label>
+      <div class="review-modal-actions">
+        <button id="cancel-category-review" class="text-button" type="button">Cancel</button>
+        <button id="accept-category-suggestions" class="primary-button review-accept" type="button" disabled>Apply selected</button>
+      </div>
+    </div>
+  </dialog>
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 </body>

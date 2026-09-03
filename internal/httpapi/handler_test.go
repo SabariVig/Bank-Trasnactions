@@ -26,6 +26,9 @@ func TestIndexPage(t *testing.T) {
 	if !strings.Contains(recorder.Body.String(), "Ledger Lens") {
 		t.Fatal("index page does not contain application title")
 	}
+	if !strings.Contains(recorder.Body.String(), "category-review-modal") {
+		t.Fatal("index page does not contain category review popup")
+	}
 }
 
 func TestParseTransactionsCSV(t *testing.T) {
@@ -191,6 +194,43 @@ func TestAutoCategorizeRejectsInvalidSettings(t *testing.T) {
 	} {
 		recorder := httptest.NewRecorder()
 		request := httptest.NewRequest(http.MethodPost, "/transactions/auto-categorize", strings.NewReader(test.body))
+		request.Header.Set("Content-Type", "application/json")
+		handler.ServeHTTP(recorder, request)
+		if recorder.Code != http.StatusBadRequest || !strings.Contains(recorder.Body.String(), test.want) {
+			t.Fatalf("status=%d body=%q", recorder.Code, recorder.Body.String())
+		}
+	}
+}
+
+func TestCategorySuggestionsRejectInvalidSettings(t *testing.T) {
+	handler := New(nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	for _, path := range []string{
+		"/transactions/category-suggestions?limit=1001",
+		"/transactions/category-suggestions?neighbors=2&minimum_agreement=3",
+		"/transactions/category-suggestions?similarity_threshold=NaN",
+	} {
+		recorder := httptest.NewRecorder()
+		request := httptest.NewRequest(http.MethodGet, path, nil)
+		handler.ServeHTTP(recorder, request)
+		if recorder.Code != http.StatusBadRequest {
+			t.Fatalf("%s: status=%d body=%q", path, recorder.Code, recorder.Body.String())
+		}
+	}
+}
+
+func TestAcceptCategorySuggestionsRejectsInvalidAssignments(t *testing.T) {
+	handler := New(nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	for _, test := range []struct {
+		body string
+		want string
+	}{
+		{body: `{"assignments":[]}`, want: "between 1 and 1000"},
+		{body: `{"assignments":[{"transaction_id":0,"category":"Travel"}]}`, want: "greater than zero"},
+		{body: `{"assignments":[{"transaction_id":1,"category":" "}]}`, want: "between 1 and 100"},
+		{body: `{"assignments":[{"transaction_id":1,"category":"Travel"},{"transaction_id":1,"category":"Dining"}]}`, want: "appears more than once"},
+	} {
+		recorder := httptest.NewRecorder()
+		request := httptest.NewRequest(http.MethodPatch, "/transactions/category-suggestions", strings.NewReader(test.body))
 		request.Header.Set("Content-Type", "application/json")
 		handler.ServeHTTP(recorder, request)
 		if recorder.Code != http.StatusBadRequest || !strings.Contains(recorder.Body.String(), test.want) {

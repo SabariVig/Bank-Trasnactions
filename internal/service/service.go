@@ -80,6 +80,22 @@ func (s *Service) ListTransactionsByDate(ctx context.Context, from, to time.Time
 	return transactions, nil
 }
 
+// ListCategories returns the non-empty categories currently used by transactions.
+// Trimming and de-duplicating here gives every category picker the same canonical list.
+func (s *Service) ListCategories(ctx context.Context) ([]string, error) {
+	categories := make([]string, 0)
+	statement := fmt.Sprintf(`
+		SELECT DISTINCT btrim(category) AS category
+		FROM %s
+		WHERE btrim(category) <> ''
+		ORDER BY category`, quotedTable(s.transactionsTable))
+	err := s.db.WithContext(ctx).Raw(statement).Scan(&categories).Error
+	if err != nil {
+		return nil, fmt.Errorf("list transaction categories: %w", err)
+	}
+	return categories, nil
+}
+
 // UpdateSingleCategory is the one-row form of UpdateCategories.
 func (s *Service) UpdateSingleCategory(ctx context.Context, transactionID uint64, category string) ([]uint64, error) {
 	return s.UpdateCategories(ctx, []uint64{transactionID}, category)
@@ -315,29 +331,29 @@ func (s *Service) UpdateSimilarCategories(ctx context.Context, transactionIDs []
 	return ids, nil
 }
 
-func (s *Service) AutoCategorize(ctx context.Context, limit, neighbors, minimumAgreement int, threshold float64) ([]model.CategoryAssignment, int, error) {
+// CategorySuggestions returns uncategorized transactions and any category that
+// has enough support from their nearest previously categorized neighbors. It is
+// read-only so callers can present the proposals for review before applying them.
+func (s *Service) CategorySuggestions(ctx context.Context, limit, neighbors, minimumAgreement int, threshold float64) ([]model.Transaction, []model.CategoryAssignment, error) {
 	if limit < 1 || neighbors < 1 || minimumAgreement < 1 || minimumAgreement > neighbors {
-		return nil, 0, errors.New("invalid auto-categorization settings")
+		return nil, nil, errors.New("invalid category suggestion settings")
 	}
 	if threshold < -1 || threshold > 1 {
-		return nil, 0, errors.New("similarity_threshold must be between -1 and 1")
+		return nil, nil, errors.New("similarity_threshold must be between -1 and 1")
 	}
 
-	var pending []model.PendingEmbedding
+	var pending []model.Transaction
 	pendingStatement := fmt.Sprintf(`
-		SELECT t.id, t.description, t.category
+		SELECT t.*
 		FROM %s AS t
-		JOIN %s AS e ON e.transaction_id = t.id
 		WHERE btrim(t.category) = ''
-		  AND e.model = ?
-		  AND e.description_embedding_snapshot = t.description
 		ORDER BY t.id
-		LIMIT ?`, quotedTable(s.transactionsTable), quotedTable(s.embeddingsTable))
-	if err := s.db.WithContext(ctx).Raw(pendingStatement, s.modelName, limit).Scan(&pending).Error; err != nil {
-		return nil, 0, fmt.Errorf("find transactions for auto-categorization: %w", err)
+		LIMIT ?`, quotedTable(s.transactionsTable))
+	if err := s.db.WithContext(ctx).Raw(pendingStatement, limit).Scan(&pending).Error; err != nil {
+		return nil, nil, fmt.Errorf("find transactions for category suggestions: %w", err)
 	}
 	if len(pending) == 0 {
-		return []model.CategoryAssignment{}, 0, nil
+		return []model.Transaction{}, []model.CategoryAssignment{}, nil
 	}
 	pendingIDs := make([]uint64, len(pending))
 	for index := range pending {
@@ -356,6 +372,8 @@ func (s *Service) AutoCategorize(ctx context.Context, limit, neighbors, minimumA
 		  FROM %s AS t
 		  JOIN %s AS e ON e.transaction_id = t.id
 		  WHERE t.id IN ?
+		    AND e.model = ?
+		    AND e.description_embedding_snapshot = t.description
 		) AS pending
 		CROSS JOIN LATERAL (
 		  SELECT
@@ -374,8 +392,8 @@ func (s *Service) AutoCategorize(ctx context.Context, limit, neighbors, minimumA
 		ORDER BY pending.id, neighbor.similarity DESC`,
 		quotedTable(s.transactionsTable), quotedTable(s.embeddingsTable),
 		quotedTable(s.embeddingsTable), quotedTable(s.transactionsTable))
-	if err := s.db.WithContext(ctx).Raw(candidateStatement, pendingIDs, s.modelName, neighbors).Scan(&candidates).Error; err != nil {
-		return nil, 0, fmt.Errorf("find categorized neighbors: %w", err)
+	if err := s.db.WithContext(ctx).Raw(candidateStatement, pendingIDs, s.modelName, s.modelName, neighbors).Scan(&candidates).Error; err != nil {
+		return nil, nil, fmt.Errorf("find categorized neighbors: %w", err)
 	}
 
 	type categoryScore struct {
@@ -416,14 +434,24 @@ func (s *Service) AutoCategorize(ctx context.Context, limit, neighbors, minimumA
 		}
 	}
 
-	applied, err := s.applyCategoryAssignments(ctx, proposed)
+	return pending, proposed, nil
+}
+
+func (s *Service) AutoCategorize(ctx context.Context, limit, neighbors, minimumAgreement int, threshold float64) ([]model.CategoryAssignment, int, error) {
+	pending, proposed, err := s.CategorySuggestions(ctx, limit, neighbors, minimumAgreement, threshold)
+	if err != nil {
+		return nil, 0, err
+	}
+	applied, err := s.ApplyCategoryAssignments(ctx, proposed)
 	if err != nil {
 		return nil, 0, err
 	}
 	return applied, len(pending) - len(applied), nil
 }
 
-func (s *Service) applyCategoryAssignments(ctx context.Context, assignments []model.CategoryAssignment) ([]model.CategoryAssignment, error) {
+// ApplyCategoryAssignments accepts reviewed suggestions without overwriting a
+// category that may have been set since the review was opened.
+func (s *Service) ApplyCategoryAssignments(ctx context.Context, assignments []model.CategoryAssignment) ([]model.CategoryAssignment, error) {
 	if len(assignments) == 0 {
 		return []model.CategoryAssignment{}, nil
 	}

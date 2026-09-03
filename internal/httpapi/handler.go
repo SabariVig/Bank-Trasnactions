@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -37,6 +38,7 @@ func New(service *service.Service, logger *slog.Logger) http.Handler {
 	mux.HandleFunc("GET /healthz", h.health)
 	mux.HandleFunc("POST /transactions", h.createTransaction)
 	mux.HandleFunc("GET /transactions", h.listTransactions)
+	mux.HandleFunc("GET /transactions/categories", h.listCategories)
 	mux.HandleFunc("GET /transactions/date-range", h.listTransactionsByDate)
 	mux.HandleFunc("PATCH /transactions/categories", h.updateSelectedCategories)
 	mux.HandleFunc("PATCH /transactions/{id}/category", h.updateCategory)
@@ -44,6 +46,8 @@ func New(service *service.Service, logger *slog.Logger) http.Handler {
 	mux.HandleFunc("GET /transactions/import/template", h.importTemplate)
 	mux.HandleFunc("POST /embeddings/backfill", h.backfill)
 	mux.HandleFunc("POST /transactions/auto-categorize", h.autoCategorize)
+	mux.HandleFunc("GET /transactions/category-suggestions", h.categorySuggestions)
+	mux.HandleFunc("PATCH /transactions/category-suggestions", h.acceptCategorySuggestions)
 	mux.HandleFunc("GET /search", h.search)
 	mux.HandleFunc("GET /search/fuzzy", h.fuzzySearch)
 	return securityHeaders(requestLogger(logger, mux))
@@ -113,6 +117,17 @@ type autoCategorizeRequest struct {
 	SimilarityThreshold *float64 `json:"similarity_threshold,omitempty"`
 }
 
+type acceptCategorySuggestionsRequest struct {
+	Assignments []model.CategoryAssignment `json:"assignments"`
+}
+
+type categorySuggestionResponse struct {
+	transactionResponse
+	SuggestedCategory string  `json:"suggested_category"`
+	Confidence        float64 `json:"confidence"`
+	Agreement         int     `json:"agreement"`
+}
+
 func (h *Handler) createTransaction(w http.ResponseWriter, r *http.Request) {
 	var input createTransactionRequest
 	if err := decodeJSON(r, &input); err != nil {
@@ -169,6 +184,15 @@ func (h *Handler) listTransactions(w http.ResponseWriter, r *http.Request) {
 		result[index] = transactionDTO(transactions[index])
 	}
 	writeJSON(w, http.StatusOK, result)
+}
+
+func (h *Handler) listCategories(w http.ResponseWriter, r *http.Request) {
+	categories, err := h.service.ListCategories(r.Context())
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, categories)
 }
 
 func (h *Handler) listTransactionsByDate(w http.ResponseWriter, r *http.Request) {
@@ -422,6 +446,87 @@ func (h *Handler) autoCategorize(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (h *Handler) categorySuggestions(w http.ResponseWriter, r *http.Request) {
+	limit, err := queryInt(r, "limit", 100, 1, 1000)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	neighbors, err := queryInt(r, "neighbors", 5, 1, 20)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	minimumAgreement, err := queryInt(r, "minimum_agreement", 1, 1, neighbors)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	threshold, err := queryFloat(r, "similarity_threshold", -1, -1, 1)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	transactions, assignments, err := h.service.CategorySuggestions(r.Context(), limit, neighbors, minimumAgreement, threshold)
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
+	byID := make(map[uint64]model.CategoryAssignment, len(assignments))
+	for _, assignment := range assignments {
+		byID[assignment.TransactionID] = assignment
+	}
+	result := make([]categorySuggestionResponse, len(transactions))
+	for index, transaction := range transactions {
+		assignment := byID[transaction.ID]
+		result[index] = categorySuggestionResponse{
+			transactionResponse: transactionDTO(transaction), SuggestedCategory: assignment.Category,
+			Confidence: assignment.Confidence, Agreement: assignment.Agreement,
+		}
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (h *Handler) acceptCategorySuggestions(w http.ResponseWriter, r *http.Request) {
+	var input acceptCategorySuggestionsRequest
+	if err := decodeJSON(r, &input); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if len(input.Assignments) == 0 || len(input.Assignments) > 1000 {
+		writeError(w, http.StatusBadRequest, "assignments must contain between 1 and 1000 suggestions")
+		return
+	}
+	seen := make(map[uint64]struct{}, len(input.Assignments))
+	for index := range input.Assignments {
+		assignment := &input.Assignments[index]
+		assignment.Category = strings.TrimSpace(assignment.Category)
+		if assignment.TransactionID == 0 {
+			writeError(w, http.StatusBadRequest, "transaction_id must be greater than zero")
+			return
+		}
+		if _, duplicate := seen[assignment.TransactionID]; duplicate {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("transaction_id %d appears more than once", assignment.TransactionID))
+			return
+		}
+		seen[assignment.TransactionID] = struct{}{}
+		if assignment.Category == "" || utf8.RuneCountInString(assignment.Category) > 100 {
+			writeError(w, http.StatusBadRequest, "each category must contain between 1 and 100 characters")
+			return
+		}
+	}
+
+	applied, err := h.service.ApplyCategoryAssignments(r.Context(), input.Assignments)
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"categorized_transactions": len(applied), "assignments": applied,
+	})
+}
+
 func (h *Handler) search(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query().Get("q")
 	from, to, err := optionalDateRange(r)
@@ -527,6 +632,18 @@ func queryInt(r *http.Request, name string, fallback, minimum, maximum int) (int
 	}
 	parsed, err := strconv.Atoi(value)
 	if err != nil || parsed < minimum || parsed > maximum {
+		return 0, errors.New(name + " is outside the allowed range")
+	}
+	return parsed, nil
+}
+
+func queryFloat(r *http.Request, name string, fallback, minimum, maximum float64) (float64, error) {
+	value := r.URL.Query().Get(name)
+	if value == "" {
+		return fallback, nil
+	}
+	parsed, err := strconv.ParseFloat(value, 64)
+	if err != nil || math.IsNaN(parsed) || parsed < minimum || parsed > maximum {
 		return 0, errors.New(name + " is outside the allowed range")
 	}
 	return parsed, nil
