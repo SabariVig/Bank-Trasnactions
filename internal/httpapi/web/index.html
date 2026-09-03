@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Store and semantically search bank transactions.">
+  <title>Ledger Lens</title>
+  <link rel="stylesheet" href="/assets/web/styles.css">
+  <script src="/assets/web/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/" aria-label="Ledger Lens home">
+      <span class="brand-mark" aria-hidden="true">L</span>
+      <span>Ledger Lens</span>
+    </a>
+    <div id="health" class="health" role="status">
+      <span class="health-dot"></span>
+      <span>Checking database</span>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <p class="eyebrow">Semantic transaction explorer</p>
+      <h1>Find the payment you remember,<br><em>even when the words differ.</em></h1>
+      <p class="hero-copy">Add bank activity, generate local embeddings, and search descriptions by meaning—all from your own PostgreSQL database.</p>
+
+      <form id="search-form" class="search-box">
+        <label class="sr-only" for="search-query">Search transactions</label>
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m21 21-4.35-4.35m2.35-5.65a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z"/></svg>
+        <input id="search-query" name="q" type="search" placeholder="Try “food and grocery purchases”" autocomplete="off" required>
+        <label class="sr-only" for="search-mode">Search mode</label>
+        <select id="search-mode" name="mode">
+          <option value="semantic">Semantic</option>
+          <option value="fuzzy">Fuzzy text</option>
+        </select>
+        <button type="submit">Search</button>
+      </form>
+      <form id="date-filter-form" class="date-filter-box">
+        <span>Review by date</span>
+        <label>From <input id="date-from" name="from" type="date" required></label>
+        <label>To <input id="date-to" name="to" type="date" required></label>
+        <label class="date-search-toggle"><input id="apply-date-search" type="checkbox"> Apply to text search</label>
+        <button type="submit">Load transactions</button>
+      </form>
+    </section>
+
+    <section id="search-section" class="panel search-results-panel" hidden>
+      <div class="section-heading">
+        <div>
+          <p id="results-kicker" class="kicker">Closest matches</p>
+          <h2 id="results-title">Semantic results</h2>
+        </div>
+        <div class="search-actions">
+          <button id="close-search" class="text-button" type="button">Clear results</button>
+        </div>
+      </div>
+      <div class="bulk-comment-bar">
+        <label for="bulk-comment">Comment for all checked rows</label>
+        <input id="bulk-comment" type="text" maxlength="1000" placeholder="Enter one comment to apply to every selected transaction">
+        <label class="comment-filter"><input id="hide-commented" type="checkbox"> Hide already commented</label>
+        <button id="save-comments" class="secondary-button" type="button" disabled>Save to selected</button>
+      </div>
+      <div id="search-results" class="result-table-wrap"></div>
+    </section>
+
+    <div class="workspace-grid">
+      <section class="panel form-panel">
+        <div class="section-heading">
+          <div>
+            <p class="kicker">New record</p>
+            <h2>Add transaction</h2>
+          </div>
+        </div>
+
+        <form id="transaction-form" class="transaction-form">
+          <div class="field-row">
+            <label>Date
+              <input id="date" name="date" type="date" required>
+            </label>
+            <label>Type
+              <select id="transaction-type" name="transaction_type" required>
+                <option value="debit">Debit</option>
+                <option value="credit">Credit</option>
+              </select>
+            </label>
+          </div>
+          <label>Description
+            <input id="description" name="description" type="text" placeholder="UPI payment to supermarket" maxlength="500" required>
+          </label>
+          <label>Amount
+            <div class="amount-input"><span>₹</span><input id="amount" name="amount" type="number" min="0" step="0.01" placeholder="0.00" required></div>
+          </label>
+          <label>Comments <span class="optional">Optional</span>
+            <textarea id="comments" name="comments" rows="3" maxlength="1000" placeholder="Anything useful to remember"></textarea>
+          </label>
+          <button id="save-button" class="primary-button" type="submit">Save transaction</button>
+        </form>
+      </section>
+
+      <section class="panel ledger-panel">
+        <div class="section-heading ledger-heading">
+          <div>
+            <p class="kicker">Recent activity</p>
+            <h2>Your transactions <span id="transaction-count" class="count">0</span></h2>
+          </div>
+          <div class="ledger-actions">
+            <a class="template-link" href="/transactions/import/template" download title="Dates may use DD-MM-YYYY or YYYY-MM-DD">CSV template</a>
+            <button id="import-button" class="secondary-button" type="button">
+              <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 16V4m0 0L8 8m4-4 4 4M5 14v5h14v-5"/></svg>
+              Import CSV
+            </button>
+            <input id="csv-file" type="file" accept=".csv,text/csv" hidden>
+            <button id="embed-button" class="secondary-button" type="button">
+              <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v3m0 12v3M3 12h3m12 0h3M5.64 5.64l2.12 2.12m8.48 8.48 2.12 2.12m0-12.72-2.12 2.12M7.76 16.24l-2.12 2.12"/></svg>
+              Generate embeddings
+            </button>
+          </div>
+        </div>
+        <div id="empty-state" class="empty-state">
+          <div class="empty-icon">↗</div>
+          <h3>No transactions yet</h3>
+          <p>Add your first record using the form.</p>
+        </div>
+        <div id="transaction-list" class="transaction-list" hidden></div>
+      </section>
+    </div>
+  </main>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>
