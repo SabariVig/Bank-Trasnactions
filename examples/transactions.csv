@@ -1,3 +1,6 @@
 date,description,amount,transaction_type,category
-01-09-2026,UPI payment to grocery supermarket,42.75,debit,Groceries
-02-09-2026,Monthly salary credited,100000.00,credit,Income
+2026-01-02,Neighborhood grocery market,42.75,debit,Groceries
+2026-01-03,Morning coffee shop,4.50,debit,Food and drink
+2026-01-04,Monthly salary,2500.00,credit,Income
+2026-01-05,Supermarket vegetables and fruit,28.30,debit,
+2026-01-06,Cafe coffee and pastry,8.25,debit,

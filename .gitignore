@@ -2,3 +2,7 @@
 bank-api
 coverage.out
 
+
+# Bank exports can contain sensitive information; keep only the fictional sample.
+*.csv
+!examples/transactions.csv

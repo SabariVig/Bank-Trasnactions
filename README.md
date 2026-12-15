@@ -1,64 +1,82 @@
 # Bank transaction semantic search
 
-A small Go API that stores bank transactions in PostgreSQL and keeps description embeddings in a separate pgvector table. It uses GORM for database access and an OpenAI-compatible local embeddings endpoint.
+Search and organize transactions by meaning, merchant, or date. A small Go application combines PostgreSQL, pgvector, and a local embedding model with a built-in web interface.
 
-## Requirements
+**Import → embed → search → categorize**
 
-- Go 1.26+
-- Docker with Compose
-- The Qwen embeddings server at `127.0.0.1:8080`
+- **Search naturally:** find related purchases with semantic search, or use fuzzy text search for partial names and typos.
+- **Review and categorize:** assign categories to selected transactions, propagate them to similar transactions, or review suggested categories.
+- **Keep control of your data:** run the database and embedding model locally; the browser interface is served by the Go application.
 
-The local server must accept this shape:
+## Preview
 
-```http
-POST /v1/embeddings
-Content-Type: application/json
+The interface with the fictional example transactions:
 
-{"model":"Qwen/Qwen3-Embedding-0.6B-GGUF","input":["first description","second description"]}
-```
+![Ledger Lens transaction dashboard](docs/images/ledger-overview.png)
 
-Its response must contain `data[].index` and `data[].embedding`, as used by OpenAI-compatible APIs.
+Search by text and review matching transactions:
 
-## 1. Find the model's vector size
+![Fuzzy transaction search results](docs/images/ledger-search.png)
 
-Replace the model name if your server requires one:
+Review suggested categories before applying them (this illustration uses fictional transactions and demonstration embeddings):
+
+![Review category suggestions](docs/images/ledger-classification.png)
+
+## Quick start
+
+You will need Go 1.26 or later, Docker with Compose, `curl`, and `jq`. This example uses [Ollama](https://ollama.com/download) for local embeddings; another OpenAI-compatible embeddings server works too. Model downloads require internet access and disk space.
+
+### 1. Start a local embedding model
+
+Install and start Ollama following its instructions, then download the model:
 
 ```bash
-curl -sS http://127.0.0.1:8080/v1/embeddings \
+ollama pull embeddinggemma
+```
+
+Set the embedding endpoint and model for this shell. Determine the vector size from the running model before the first application startup:
+
+```bash
+export EMBEDDING_URL='http://127.0.0.1:11434/v1/embeddings'
+export EMBEDDING_MODEL='embeddinggemma'
+export EMBEDDING_DIMENSIONS="$(curl -fsS "$EMBEDDING_URL" \
   -H 'Content-Type: application/json' \
-  -d '{"model":"Qwen/Qwen3-Embedding-0.6B-GGUF","input":["dimension test"]}' \
-  | jq '.data[0].embedding | length'
+  -d '{"model":"embeddinggemma","input":["dimension test"]}' | jq -er '.data[0].embedding | length | select(. > 0)')"
+echo "$EMBEDDING_DIMENSIONS"
 ```
 
-Put the returned number in `EMBEDDING_DIMENSIONS`. A database created with one dimension cannot accept vectors of another dimension.
+If the request fails, check that Ollama is running and the model has downloaded; do not start the application with an empty dimension. Ollama documents its [OpenAI-compatible API](https://docs.ollama.com/api/openai-compatibility) and [embedding models](https://docs.ollama.com/capabilities/embeddings).
 
-## 2. Start PostgreSQL
+### 2. Start the application
+
+From the project directory, in the same shell:
 
 ```bash
-docker compose up -d postgres
+make run
 ```
 
-This starts PostgreSQL 17 with pgvector on `localhost:5432`. Data is kept in the Compose volume `bank_postgres_data`.
+This starts PostgreSQL 17 with pgvector, waits for it to become healthy, and starts the Go API. Open **[localhost:8081](http://127.0.0.1:8081)**. Import the fictional [example transactions](examples/transactions.csv), generate embeddings using the interface, and search for `groceries` or `coffee`.
 
-## 3. Configure and run the API
+Press Ctrl+C to stop the API. Run `make db-down` to stop PostgreSQL; its Docker volume persists. `make help` lists the other development commands.
 
-```bash
-export DATABASE_URL='postgres://bank:bank@localhost:5432/bank?sslmode=disable'
-export HTTP_ADDR=':8081'
-export EMBEDDING_URL='http://127.0.0.1:8080/v1/embeddings'
-export EMBEDDING_MODEL='Qwen/Qwen3-Embedding-0.6B-GGUF'
-export EMBEDDING_DIMENSIONS='1024'
+### 3. Configure as needed
 
-go run ./cmd/api
-```
+Configuration comes from environment variables; `.env.example` documents the defaults but is **not loaded automatically**. Export values in the shell before running `make run` or `go run ./cmd/api`.
 
-The service creates the `vector` extension, both tables, relational indexes, and a cosine HNSW index automatically. For vectors above pgvector's 2,000-dimension HNSW limit, it keeps exact search available and skips the HNSW index.
+| Variable | Default | Purpose |
+|---|---|---|
+| `DATABASE_URL` | `postgres://bank:bank@localhost:5432/bank?sslmode=disable` | PostgreSQL connection string |
+| `HTTP_ADDR` | `:8081` | API and web interface listen address |
+| `EMBEDDING_URL` | `http://127.0.0.1:8080/v1/embeddings` | OpenAI-compatible embeddings endpoint |
+| `EMBEDDING_MODEL` | `Qwen/Qwen3-Embedding-0.6B-GGUF` | Model name sent to the embedding server |
+| `EMBEDDING_DIMENSIONS` | `1024` | Vector size returned by that model (1–16000) |
+| `EMBEDDING_BATCH_SIZE` | `100` | Backfill batch size (1–2048) |
 
-When upgrading a database from the earlier comments-based schema, startup copies every non-empty `comments` value into `category` and then removes the obsolete `comments` column. Restarting after that migration is safe and does not repeat it.
+The default embedding endpoint assumes a separately running server; the Ollama example above overrides it. The endpoint must accept an array of strings in `input` and return indexed vectors in `data`. The client does not send an API key. Use the same model for backfill and search. Changing vector dimensions requires a separate database or rebuilding the embeddings table; backfill after changing models. Startup creates the `vector` and `pg_trgm` extensions, tables, and indexes. Above 2,000 dimensions, HNSW indexes are skipped and exact vector search remains available. An older `comments` column is migrated into `category` and removed at startup.
 
-Open [http://127.0.0.1:8081](http://127.0.0.1:8081) for the built-in web interface. It can add and list transactions, generate embeddings, and run semantic searches without separate frontend tooling.
+## Privacy and deployment
 
-The search bar supports **Semantic** mode for meaning and **Fuzzy text** mode for merchant names, partial descriptions, and misspellings. Enable **Apply to text search** beside the date controls to restrict either search mode to that inclusive date range. You can also use **Review by date** to load all transactions in the range without text search. Results use the same review table for assigning a category to a seed transaction and its semantic matches.
+Transaction descriptions and categories are sent to the configured embedding endpoint. Keep that endpoint local if the data must stay on your machine. The application has no authentication or TLS and defaults to listening on all interfaces; for local use, set `HTTP_ADDR=127.0.0.1:8081` or otherwise restrict access. Compose uses development credentials and publishes PostgreSQL on port 5432. Secure both services before exposing them to a network. Avoid committing real statements, credentials, database volumes, or backups.
 
 ### CSV import
 
@@ -77,7 +95,7 @@ date,description,amount,transaction_type,category
 
 Dates may use `DD-MM-YYYY` or `YYYY-MM-DD`; `category` is optional. Imports are atomic: if any row is invalid, no rows from that file are inserted. Files are limited to 10 MB or 50,000 transaction rows.
 
-## 4. Add transactions
+## API walkthrough
 
 Amounts may be JSON strings or numbers. Strings are recommended so clients do not introduce floating-point rounding.
 
@@ -99,7 +117,7 @@ List stored transactions:
 curl -sS 'http://127.0.0.1:8081/transactions?limit=100&offset=0'
 ```
 
-## 5. Generate or refresh embeddings
+### Generate or refresh embeddings
 
 ```bash
 curl -sS -X POST http://127.0.0.1:8081/embeddings/backfill
@@ -107,7 +125,7 @@ curl -sS -X POST http://127.0.0.1:8081/embeddings/backfill
 
 The endpoint processes all transactions in configurable batches. It maintains a stable description-only vector for similarity/classification and a description-plus-category vector for user search. It embeds rows that are new, use a different model, or have changed content. Repeating the call is safe.
 
-## 6. Semantic search
+### Semantic search
 
 ```bash
 curl -sS --get http://127.0.0.1:8081/search \
@@ -178,11 +196,9 @@ go test ./...
 go vet ./...
 ```
 
-The optional PostgreSQL integration test creates and removes only dedicated mock tables through GORM; it does not query `bank_transactions`:
+For the optional integration test, create a separate `bank_test` database first. The test creates and removes dedicated test tables and requires the `vector` and `pg_trgm` extensions:
 
 ```bash
-TEST_DATABASE_URL='postgres://bank:bank@localhost:5432/bank?sslmode=disable' \
+TEST_DATABASE_URL='postgres://bank:bank@localhost:5432/bank_test?sslmode=disable' \
   go test ./internal/service -run TestSemanticAndFuzzySearchRespectDateRange -v
 ```
-
-Port 8080 belongs to the local model server, so the Go API defaults to port 8081. If your local model does not expose an OpenAI-compatible API, adapt the request and response structs in `internal/embedding/client.go`.
