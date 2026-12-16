@@ -202,3 +202,7 @@ For the optional integration test, create a separate `bank_test` database first.
 TEST_DATABASE_URL='postgres://bank:bank@localhost:5432/bank_test?sslmode=disable' \
   go test ./internal/service -run TestSemanticAndFuzzySearchRespectDateRange -v
 ```
+
+## License
+
+This project is licensed under the [GNU Affero General Public License v3.0](LICENSE).
