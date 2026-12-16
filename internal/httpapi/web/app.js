@@ -89,10 +89,10 @@ function renderTransactions(transactions) {
   elements.transactionList.hidden = transactions.length === 0;
   elements.transactionList.innerHTML = transactions.map((transaction) => `
     <article class="transaction-item">
-      <span class="type-icon ${escapeHTML(transaction.transaction_type)}" aria-hidden="true">↗</span>
+      <span class="type-icon ${escapeHTML(transaction.transaction_type)}" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M7 17 17 7M8 7h9v9"/></svg></span>
       <div class="transaction-main">
         <strong title="${escapeHTML(transaction.description)}">${escapeHTML(transaction.description)}</strong>
-        <div class="transaction-meta">${escapeHTML(transaction.date)} · ${escapeHTML(transaction.transaction_type)}${transaction.category ? ` · ${escapeHTML(transaction.category)}` : ""}</div>
+        <div class="transaction-meta"><span class="numeric">${escapeHTML(transaction.date)}</span> · ${escapeHTML(transaction.transaction_type)}${transaction.category ? ` · ${escapeHTML(transaction.category)}` : ""}</div>
       </div>
       <div class="transaction-amount ${escapeHTML(transaction.transaction_type)}">${amountText(transaction)}</div>
     </article>
@@ -101,10 +101,21 @@ function renderTransactions(transactions) {
 
 async function loadTransactions() {
   try {
-    renderTransactions(await request("/transactions?limit=100"));
+    const [transactions, totals] = await Promise.all([request("/transactions?limit=100"), request("/transactions/category-totals")]);
+    renderTransactions(transactions);
+    renderTotals(totals);
   } catch (error) {
     showToast(error.message, true);
   }
+}
+
+function renderTotals(totals) {
+  const sum = totals.reduce((total, item) => total + Number(item.total), 0);
+  const money = (value) => `₹${Number(value).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  $("#spending-total").textContent = money(sum);
+  $("#category-totals").innerHTML = totals.length ? totals.map((item, index) => `
+    <div class="category-row"><span class="category-dot tone-${index % 5}"></span><div class="category-name"><strong>${escapeHTML(item.category || "Uncategorized")}</strong><small><span class="numeric">${item.count}</span> transaction${item.count === 1 ? "" : "s"}</small></div><strong>${money(item.total)}</strong></div>
+  `).join("") : '<p class="muted">Your spending categories will appear here.</p>';
 }
 
 elements.transactionForm.addEventListener("submit", async (event) => {
@@ -317,7 +328,7 @@ function renderReviewResults(results, mode) {
     </table>
   ` : `<div class="empty-state"><h3>No transactions found</h3><p>${mode === "semantic" ? "Generate embeddings or try another phrase." : fuzzy ? "Try a longer or less specific text query." : "Try a wider date range."}</p></div>`;
   applyCategoryFilter();
-  elements.searchSection.scrollIntoView({ behavior: "smooth", block: "start" });
+  $("#activity-view").hidden = true;
 }
 
 elements.searchForm.addEventListener("submit", async (event) => {
@@ -447,6 +458,7 @@ elements.saveSimilarCategory.addEventListener("click", () => saveCategory("simil
 
 elements.closeSearch.addEventListener("click", () => {
   elements.searchSection.hidden = true;
+  $("#activity-view").hidden = false;
   elements.searchResults.replaceChildren();
   elements.bulkCategory.value = "";
   elements.showUncategorized.checked = false;

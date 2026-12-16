@@ -1,156 +1,31 @@
 <!doctype html>
 <html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Store and semantically search bank transactions.">
-  <title>Ledger Lens</title>
-  <link rel="stylesheet" href="/assets/web/styles.css">
-  <script src="/assets/web/app.js" defer></script>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Search and organize bank transactions."><title>Ledger Lens</title>
+  <link rel="stylesheet" href="/assets/web/styles.css"><script src="/assets/web/app.js" defer></script>
 </head>
 <body>
-  <header class="topbar">
-    <a class="brand" href="/" aria-label="Ledger Lens home">
-      <span class="brand-mark" aria-hidden="true">L</span>
-      <span>Ledger Lens</span>
-    </a>
-    <div id="health" class="health" role="status">
-      <span class="health-dot"></span>
-      <span>Checking database</span>
-    </div>
-  </header>
-
-  <main>
-    <section class="hero">
-      <p class="eyebrow">Semantic transaction explorer</p>
-      <h1>Find the payment you remember,<br><em>even when the words differ.</em></h1>
-      <p class="hero-copy">Add bank activity, generate local embeddings, and search descriptions by meaning—all from your own PostgreSQL database.</p>
-
-      <form id="search-form" class="search-box">
-        <label class="sr-only" for="search-query">Search transactions</label>
-        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m21 21-4.35-4.35m2.35-5.65a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z"/></svg>
-        <input id="search-query" name="q" type="search" placeholder="Try “food and grocery purchases”" autocomplete="off" required>
-        <label class="sr-only" for="search-mode">Search mode</label>
-        <select id="search-mode" name="mode">
-          <option value="semantic">Semantic</option>
-          <option value="fuzzy">Fuzzy text</option>
-        </select>
-        <button type="submit">Search</button>
-      </form>
-      <form id="date-filter-form" class="date-filter-box">
-        <span>Review by date</span>
-        <label>From <input id="date-from" name="from" type="date" required></label>
-        <label>To <input id="date-to" name="to" type="date" required></label>
-        <label class="date-search-toggle"><input id="apply-date-search" type="checkbox"> Apply to text search</label>
-        <button type="submit">Load transactions</button>
-      </form>
+<header class="topbar">
+  <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 5v14h14M9 15l3-4 3 2 4-6"/></svg></span><span>Ledger Lens</span></a>
+  <div class="topbar-right"><span class="topbar-caption">Your transaction workspace</span><div id="health" class="health" role="status"><span class="health-dot"></span><span>Checking database</span></div></div>
+</header>
+<main class="dashboard">
+  <div class="page-heading"><div><h1>Overview</h1><p>Your spending, organized in one place.</p></div><div class="heading-actions"><button id="import-button" class="secondary-button" type="button">Import CSV</button><input id="csv-file" type="file" accept=".csv,text/csv" hidden><details class="more-actions"><summary>More actions <span aria-hidden="true">⌄</span></summary><div class="more-actions-menu"><a href="/transactions/import/template" download>Download CSV template</a><button id="embed-button" type="button">Generate embeddings</button><button id="auto-categorize-button" type="button">Review suggestions</button></div></details></div></div>
+  <div class="dashboard-grid">
+    <section class="panel ledger-panel">
+      <div class="section-heading"><div><h2>Transactions <span id="transaction-count" class="count">0</span></h2><p>Recent activity across your ledger</p></div><span class="panel-note">Latest 100</span></div>
+      <form id="search-form" class="search-box"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m21 21-4.35-4.35m2.35-5.65a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z"/></svg><label class="sr-only" for="search-query">Search transactions</label><input id="search-query" name="q" type="search" placeholder="Search by meaning or merchant" autocomplete="off" required><label class="sr-only" for="search-mode">Search mode</label><select id="search-mode" name="mode"><option value="semantic">Semantic</option><option value="fuzzy">Fuzzy text</option></select><button type="submit">Search</button></form>
+      <details class="date-disclosure"><summary>Filter by date</summary><form id="date-filter-form" class="date-filter-box"><label>From <input id="date-from" name="from" type="date" required></label><label>To <input id="date-to" name="to" type="date" required></label><label><input id="apply-date-search" type="checkbox"> Apply to search</label><button type="submit">Load transactions</button></form></details>
+      <div id="activity-view" class="activity-view"><div class="list-label"><span>DESCRIPTION</span><span>AMOUNT</span></div><div id="empty-state" class="empty-state"><h3>No transactions yet</h3><p>Add a transaction or import a CSV to get started.</p></div><div id="transaction-list" class="transaction-list" hidden></div></div>
+      <section id="search-section" class="search-results-panel" hidden><div class="results-heading"><div><p id="results-kicker" class="sr-only">Closest matches</p><h2 id="results-title">Matches</h2></div><button id="close-search" class="text-button" type="button">Clear results</button></div><div class="category-bar"><label class="sr-only" for="bulk-category">Category</label><input id="bulk-category" type="text" maxlength="100" placeholder="Category for selected"><label><input id="show-uncategorized" type="checkbox"> Uncategorized only</label><button id="save-single-category" class="secondary-button" type="button" disabled>Apply to selected</button><button id="save-similar-category" class="secondary-button" type="button" disabled>Apply to similar</button></div><div id="search-results" class="result-table-wrap"></div></section>
     </section>
-
-    <section id="search-section" class="panel search-results-panel" hidden>
-      <div class="section-heading">
-        <div>
-          <p id="results-kicker" class="kicker">Closest matches</p>
-          <h2 id="results-title">Semantic results</h2>
-        </div>
-        <div class="search-actions">
-          <button id="close-search" class="text-button" type="button">Clear results</button>
-        </div>
-      </div>
-      <div class="category-bar">
-        <label for="bulk-category">Category</label>
-        <input id="bulk-category" type="text" maxlength="100" placeholder="Select one seed row, e.g. Groceries">
-        <label class="category-filter"><input id="show-uncategorized" type="checkbox"> Show only uncategorized</label>
-        <button id="save-single-category" class="secondary-button" type="button" disabled>Only selected transactions</button>
-        <button id="save-similar-category" class="secondary-button" type="button" disabled>Categorize similar</button>
-      </div>
-      <div id="search-results" class="result-table-wrap"></div>
-    </section>
-
-    <div class="workspace-grid">
-      <section class="panel form-panel">
-        <div class="section-heading">
-          <div>
-            <p class="kicker">New record</p>
-            <h2>Add transaction</h2>
-          </div>
-        </div>
-
-        <form id="transaction-form" class="transaction-form">
-          <div class="field-row">
-            <label>Date
-              <input id="date" name="date" type="date" required>
-            </label>
-            <label>Type
-              <select id="transaction-type" name="transaction_type" required>
-                <option value="debit">Debit</option>
-                <option value="credit">Credit</option>
-              </select>
-            </label>
-          </div>
-          <label>Description
-            <input id="description" name="description" type="text" placeholder="UPI payment to supermarket" maxlength="500" required>
-          </label>
-          <label>Amount
-            <div class="amount-input"><span>₹</span><input id="amount" name="amount" type="number" min="0" step="0.01" placeholder="0.00" required></div>
-          </label>
-          <label>Category <span class="optional">Optional</span>
-            <input id="category" name="category" type="text" maxlength="100" placeholder="Groceries">
-          </label>
-          <button id="save-button" class="primary-button" type="submit">Save transaction</button>
-        </form>
-      </section>
-
-      <section class="panel ledger-panel">
-        <div class="section-heading ledger-heading">
-          <div>
-            <p class="kicker">Recent activity</p>
-            <h2>Your transactions <span id="transaction-count" class="count">0</span></h2>
-          </div>
-          <div class="ledger-actions">
-            <a class="template-link" href="/transactions/import/template" download title="Dates may use DD-MM-YYYY or YYYY-MM-DD">CSV template</a>
-            <button id="import-button" class="secondary-button" type="button">
-              <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 16V4m0 0L8 8m4-4 4 4M5 14v5h14v-5"/></svg>
-              Import CSV
-            </button>
-            <input id="csv-file" type="file" accept=".csv,text/csv" hidden>
-            <button id="embed-button" class="secondary-button" type="button">
-              <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v3m0 12v3M3 12h3m12 0h3M5.64 5.64l2.12 2.12m8.48 8.48 2.12 2.12m0-12.72-2.12 2.12M7.76 16.24l-2.12 2.12"/></svg>
-              Generate embeddings
-            </button>
-            <button id="auto-categorize-button" class="secondary-button" type="button" title="Review likely categories based on previously categorized transactions">
-              Review suggestions
-            </button>
-          </div>
-        </div>
-        <div id="empty-state" class="empty-state">
-          <div class="empty-icon">↗</div>
-          <h3>No transactions yet</h3>
-          <p>Add your first record using the form.</p>
-        </div>
-        <div id="transaction-list" class="transaction-list" hidden></div>
-      </section>
-    </div>
-  </main>
-
-  <dialog id="category-review-modal" class="review-modal" aria-labelledby="category-review-title">
-    <div class="review-modal-heading">
-      <div>
-        <p class="kicker">Based on previous transactions</p>
-        <h2 id="category-review-title">Review category suggestions</h2>
-        <p id="category-review-summary" class="review-summary"></p>
-      </div>
-      <button id="close-category-review" class="modal-close" type="button" aria-label="Close category review">×</button>
-    </div>
-    <div id="category-review-list" class="category-review-list"></div>
-    <div class="review-modal-footer">
-      <label class="review-select-all"><input id="select-all-suggestions" type="checkbox"> Apply all available categories</label>
-      <div class="review-modal-actions">
-        <button id="cancel-category-review" class="text-button" type="button">Cancel</button>
-        <button id="accept-category-suggestions" class="primary-button review-accept" type="button" disabled>Apply selected</button>
-      </div>
-    </div>
-  </dialog>
-
-  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
-</body>
-</html>
+    <aside class="side-column">
+      <section class="panel spending-panel"><div class="section-heading"><div><h2>Spending by category</h2><p>All-time debit transactions</p></div></div><div class="spending-total"><span>Total spending</span><strong id="spending-total">₹0.00</strong></div><div id="category-totals" class="category-totals"><p class="muted">Loading categories…</p></div></section>
+      <section class="panel form-panel"><div class="section-heading"><div><h2>Add transaction</h2><p>Keep your ledger up to date</p></div></div><form id="transaction-form" class="transaction-form"><div class="field-row"><label>Date<input id="date" name="date" type="date" required></label><label>Type<select id="transaction-type" name="transaction_type"><option value="debit">Debit</option><option value="credit">Credit</option></select></label></div><label>Description<input id="description" name="description" type="text" placeholder="e.g. Grocery shopping" maxlength="500" required></label><div class="field-row"><label>Amount<div class="amount-input"><span>₹</span><input id="amount" name="amount" type="number" min="0" step="0.01" placeholder="0.00" required></div></label><label>Category <span class="optional">optional</span><input id="category" name="category" type="text" maxlength="100" placeholder="e.g. Groceries"></label></div><button id="save-button" class="primary-button" type="submit">Add transaction <span aria-hidden="true">→</span></button></form></section>
+    </aside>
+  </div>
+</main>
+<dialog id="category-review-modal" class="review-modal" aria-labelledby="category-review-title"><div class="review-modal-heading"><div><h2 id="category-review-title">Review category suggestions</h2><p id="category-review-summary" class="review-summary"></p></div><button id="close-category-review" class="modal-close" type="button" aria-label="Close category review">×</button></div><div id="category-review-list" class="category-review-list"></div><div class="review-modal-footer"><label><input id="select-all-suggestions" type="checkbox"> Apply all available categories</label><div><button id="cancel-category-review" class="text-button" type="button">Cancel</button><button id="accept-category-suggestions" class="primary-button" type="button" disabled>Apply selected</button></div></div></dialog>
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+</body></html>

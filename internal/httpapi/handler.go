@@ -39,6 +39,7 @@ func New(service *service.Service, logger *slog.Logger) http.Handler {
 	mux.HandleFunc("POST /transactions", h.createTransaction)
 	mux.HandleFunc("GET /transactions", h.listTransactions)
 	mux.HandleFunc("GET /transactions/categories", h.listCategories)
+	mux.HandleFunc("GET /transactions/category-totals", h.categoryTotals)
 	mux.HandleFunc("GET /transactions/date-range", h.listTransactionsByDate)
 	mux.HandleFunc("PATCH /transactions/categories", h.updateSelectedCategories)
 	mux.HandleFunc("PATCH /transactions/{id}/category", h.updateCategory)
@@ -184,6 +185,15 @@ func (h *Handler) listTransactions(w http.ResponseWriter, r *http.Request) {
 		result[index] = transactionDTO(transactions[index])
 	}
 	writeJSON(w, http.StatusOK, result)
+}
+
+func (h *Handler) categoryTotals(w http.ResponseWriter, r *http.Request) {
+	totals, err := h.service.CategoryTotals(r.Context())
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, totals)
 }
 
 func (h *Handler) listCategories(w http.ResponseWriter, r *http.Request) {

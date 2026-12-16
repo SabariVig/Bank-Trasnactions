@@ -80,6 +80,16 @@ func (s *Service) ListTransactionsByDate(ctx context.Context, from, to time.Time
 	return transactions, nil
 }
 
+// CategoryTotals returns all-time debit spending grouped by category.
+func (s *Service) CategoryTotals(ctx context.Context) ([]model.CategoryTotal, error) {
+	totals := make([]model.CategoryTotal, 0)
+	statement := fmt.Sprintf(`SELECT btrim(category) AS category, sum(amount) AS total, count(*) AS count FROM %s WHERE transaction_type = 'debit' GROUP BY btrim(category) ORDER BY sum(amount) DESC, category`, quotedTable(s.transactionsTable))
+	if err := s.db.WithContext(ctx).Raw(statement).Scan(&totals).Error; err != nil {
+		return nil, fmt.Errorf("category totals: %w", err)
+	}
+	return totals, nil
+}
+
 // ListCategories returns the non-empty categories currently used by transactions.
 // Trimming and de-duplicating here gives every category picker the same canonical list.
 func (s *Service) ListCategories(ctx context.Context) ([]string, error) {

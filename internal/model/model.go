@@ -64,3 +64,10 @@ type CategoryAssignment struct {
 	Confidence    float64 `json:"confidence"`
 	Agreement     int     `json:"agreement"`
 }
+
+// CategoryTotal is the total debit amount for one category.
+type CategoryTotal struct {
+	Category string          `json:"category"`
+	Total    decimal.Decimal `json:"total"`
+	Count    int64           `json:"count"`
+}
