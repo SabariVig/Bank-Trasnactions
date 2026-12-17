@@ -1,12 +1,12 @@
 # Bank transaction semantic search
 
-Search and organize transactions by meaning, merchant, or date. A small Go application combines PostgreSQL, pgvector, and a local embedding model with a built-in web interface.
+Import bank transactions, search them by meaning, merchant, or date, and organize them into categories. The Go application includes a web interface and uses PostgreSQL, pgvector, and an embedding model that can run locally.
 
 **Import → embed → search → categorize**
 
-- **Search naturally:** find related purchases with semantic search, or use fuzzy text search for partial names and typos.
-- **Review and categorize:** assign categories to selected transactions, propagate them to similar transactions, or review suggested categories.
-- **Keep control of your data:** run the database and embedding model locally; the browser interface is served by the Go application.
+- Search for related purchases by meaning, or use fuzzy search for partial names and typos.
+- Categorize selected transactions, apply a category to similar transactions, or review suggestions.
+- Run the database and embedding model locally. The Go application serves the browser interface.
 
 ## Preview
 
@@ -24,7 +24,7 @@ Review suggested categories before applying them (this illustration uses fiction
 
 ## Quick start
 
-You will need Go 1.26 or later, Docker with Compose, `curl`, and `jq`. This example uses [Ollama](https://ollama.com/download) for local embeddings; another OpenAI-compatible embeddings server works too. Model downloads require internet access and disk space.
+You need Go 1.26 or later, Docker with Compose, `curl`, and `jq`. The steps below use [Ollama](https://ollama.com/download) to generate embeddings locally. You can also use another OpenAI-compatible embeddings server. Downloading a model requires internet access and disk space.
 
 ### 1. Start a local embedding model
 
@@ -123,7 +123,7 @@ curl -sS 'http://127.0.0.1:8081/transactions?limit=100&offset=0'
 curl -sS -X POST http://127.0.0.1:8081/embeddings/backfill
 ```
 
-The endpoint processes all transactions in configurable batches. It maintains a stable description-only vector for similarity/classification and a description-plus-category vector for user search. It embeds rows that are new, use a different model, or have changed content. Repeating the call is safe.
+The endpoint processes transactions in configurable batches. It keeps a description-only vector for similarity matching and classification, and a description-plus-category vector for search. It generates embeddings for new rows and refreshes them when the model or content changes. You can safely repeat the call.
 
 ### Semantic search
 
@@ -159,7 +159,9 @@ Run the embedding backfill before propagation so all transactions are eligible f
 
 ### Automatically categorize new transactions
 
-After generating embeddings, choose **Review suggestions**. A popup lists uncategorized transactions, proposes a category from the 5 nearest previously categorized description vectors, and shows the resulting confidence. Each category dropdown initially selects that proposal and also lists every category currently in use, so you can choose a different category before applying it. Confidence is recalculated from the current transaction history whenever the popup opens, so a manual category update can immediately inform similar uncategorized transactions. Review the score, check the rows you want to apply, and apply them together; unchecked rows remain uncategorized. The direct batch auto-categorization endpoint keeps the safer defaults of 85% similarity and 3 agreeing neighbors for automated clients.
+After generating embeddings, choose **Review suggestions**. The popup lists uncategorized transactions and proposes categories based on the 5 nearest previously categorized description vectors. It also shows a confidence score for each suggestion.
+
+Each dropdown initially selects the proposal and lists every category in use, so you can choose a different category. Select the rows you want to update and apply them together; unchecked rows stay uncategorized. The app recalculates confidence from the current transaction history whenever the popup opens, so a manual category change can inform later suggestions. For automated clients, the batch endpoint defaults to 85% similarity and 3 agreeing neighbors.
 
 ```bash
 curl -sS -X POST http://127.0.0.1:8081/transactions/auto-categorize \
@@ -168,6 +170,17 @@ curl -sS -X POST http://127.0.0.1:8081/transactions/auto-categorize \
 ```
 
 Optional settings are `limit` (default 100, maximum 1000), `neighbors` (default 5, maximum 20), `minimum_agreement` (default 3), and `similarity_threshold` (default `0.85`). The response lists each applied category with its average confidence and neighbor agreement, plus the number of uncertain rows skipped.
+
+### Suggestion evaluation
+
+We evaluated category suggestions with 2,000 synthetic transactions across 10 categories, using 1,600 labeled transactions as references and 400 transactions from held-out merchants for testing. With Ollama's `embeddinggemma` model:
+
+| Mode | Transactions with suggestions | Correct suggestions |
+|---|---:|---:|
+| Review | 400 of 400 | 400 of 400 |
+| Automatic | 396 of 400 | 396 of 396 |
+
+Automatic mode skipped four transactions that did not meet its thresholds. The descriptions share templates and contain clear category terms, so these results do not estimate accuracy on real bank statements. See the [evaluation guide](docs/evaluation/category-suggestions.md) for the method and instructions to reproduce the test.
 
 ## Endpoints
 
@@ -190,6 +203,8 @@ Optional settings are `limit` (default 100, maximum 1000), `neighbors` (default 
 | `GET` | `/search?q=...&limit=10` | Semantic transaction search |
 
 ## Development
+
+See the [synthetic category suggestion evaluation](docs/evaluation/category-suggestions.md) for a reproducible accuracy and coverage test using a local embedding model and an isolated database.
 
 ```bash
 go test ./...
